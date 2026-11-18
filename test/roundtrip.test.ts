@@ -71,7 +71,11 @@ describe.skipIf(!haveFactory)("Polyend factory patches", () => {
 
   test("re-save is byte identical for the files without unassigned macro targets", () => {
     const identical = results.filter((r) => r.identical)
-    expect(identical.length).toBeGreaterThanOrEqual(102)
+    // 1.4.0: ACD has 32 parameters (Chord Mode, Chord, Strum appended), the factory files hold 29, so a re-save writes the longer record as the
+    // Tracker does and no ACD file is byte identical any more (each one says param-count). FAT, VAP and WTFM are as before (71 = 102 - the 31 ACD files)
+    expect(identical.length).toBeGreaterThanOrEqual(71)
+    const acd = results.filter((r) => r.engine === "ACD" && r.loaded && !r.identical)
+    expect(acd.filter((r) => !(r.hints ?? []).some((h) => h.startsWith("param-count: file has 29, engine has 32"))).map((r) => r.file)).toEqual([])
     // every failure has one of the two known causes, nothing unexplained
     const unexplained = results.filter((r) => r.loaded && !r.identical && !(r.hints ?? []).some((h) => h.startsWith("unassigned-target:") || h.startsWith("param-value:")))
     expect(unexplained.map((r) => `${r.engine}/${r.file}`)).toEqual([])

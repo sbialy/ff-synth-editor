@@ -9,6 +9,7 @@
 // Bundled by scripts/pages.ts (Bun.build) into dist/static-api.js.
 import { resolveTyped, nudgeText, type Param } from "../server/typed"
 import { attachSynthIfSlot, checkManifest, loadModule, verify } from "../public/ffmod.js"
+import { attachWaves, buildWaveBlob, loadWaveSet } from "../public/waves.js"
 
 type Json = Record<string, any>
 /** written by scripts/pages.ts from vendor/FIRMWARE.json and server/engines.ts */
@@ -21,7 +22,7 @@ class HttpError extends Error {
   }
 }
 
-type Booted = { M: any; cfg: StaticConfig; served: string[]; engines: { module: WebAssembly.Module; bytes: Uint8Array; man: Json }[]; hostModule: WebAssembly.Module; hostBytes: ArrayBuffer; problems: string[] }
+type Booted = { M: any; cfg: StaticConfig; served: string[]; engines: { module: WebAssembly.Module; bytes: Uint8Array; man: Json }[]; hostModule: WebAssembly.Module; hostBytes: ArrayBuffer; waves: Uint8Array | null; problems: string[] }
 let booted: Promise<Booted> | null = null
 let tmp = 0
 
@@ -35,6 +36,16 @@ export function boot(): Promise<Booted> {
     const M = await factory({ instantiateWasm: (imports: any, done: any) => { done(new WebAssembly.Instance(hostModule, imports), hostModule); return {} } })
     const engines: Booted["engines"] = []
     const problems: string[] = []
+    // the curated wave set (public/waves) behind the host's files service, for ALCO's A File and B File: every file checked against waves/MANIFEST.txt. Without it the engine plays no file.
+    let waves: Uint8Array | null = null
+    try {
+      waves = buildWaveBlob(await loadWaveSet(async (name: string) => {
+        const f = await fetch(url(`waves/${name}`))
+        if (!f.ok) throw new Error(`waves/${name}: ${f.status}`)
+        return new Uint8Array(await f.arrayBuffer())
+      }))
+      attachWaves(M, waves)
+    } catch (e) { waves = null; problems.push(`waves: ${(e as Error).message}`) }
     const attached: string[] = []
     const r = await fetch(url("modules/index.json")).catch(() => null)
     if (r?.ok) {
@@ -53,7 +64,7 @@ export function boot(): Promise<Booted> {
     } else problems.push("no module set in this build")
     const have = new Set(req(M, { cmd: "engines" }).engines.map((e: Json) => e.name))
     const served = cfg.served.filter((e) => have.has(e) && (!cfg.runtimeEngines.includes(e) || attached.includes(e)))
-    return { M, cfg, served, engines, hostModule, hostBytes, problems }
+    return { M, cfg, served, engines, hostModule, hostBytes, waves, problems }
   })())
 }
 
@@ -193,7 +204,7 @@ export async function patchFile(patch: Json): Promise<Uint8Array> {
  * What the live AudioWorklet needs to run its own host: the bytes of poly.wasm and of the engine modules attached here. Bytes, not compiled modules:
  * Chrome 146 refuses a WebAssembly.Module posted to an AudioWorklet (messageerror) and the worklet then stays silent. It compiles the bytes itself.
  */
-export async function liveHost(): Promise<{ host: ArrayBuffer; engines: { module: Uint8Array; man: Json }[] }> {
+export async function liveHost(): Promise<{ host: ArrayBuffer; engines: { module: Uint8Array; man: Json }[]; waves: Uint8Array | null }> {
   const b = await boot()
-  return { host: b.hostBytes, engines: b.engines.map((e) => ({ module: e.bytes, man: e.man })) }
+  return { host: b.hostBytes, engines: b.engines.map((e) => ({ module: e.bytes, man: e.man })), waves: b.waves }
 }

@@ -155,6 +155,6 @@ priv("PHZ and D-Type no longer share an id: D-Type is stored under 0xA2 in the e
   expect((await host.tryRequest({ cmd: "load", path, engine: "PHZ" })).ok).toBe(false)
 })
 
-priv("the release image engines of the pinned firmware (tracker-ff 1.2.0: all 18, Hand-Type and Pluck included)", () => {
-  expect([...FIRMWARE_ENGINES]).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK"])
+priv("the release image engines of the pinned firmware (tracker-ff 1.4.0: all 19, Hand-Type, Pluck and ALCO included, ALCO from the run time list)", () => {
+  expect([...FIRMWARE_ENGINES]).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK", "ALCO"])
 })

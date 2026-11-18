@@ -2,7 +2,7 @@
 
 > Not affiliated with or endorsed by Polyend. Polyend and Tracker are trademarks of their owner.
 
-A patch editor for the synth engines of tracker-ff, the community firmware for the original Polyend Tracker. It runs in your browser, plays the engines with the same code the firmware uses and saves `.patch` files your Tracker can load. This version matches **tracker-ff 1.2.0**.
+A patch editor for the synth engines of tracker-ff, the community firmware for the original Polyend Tracker. It runs in your browser, plays the engines with the same code the firmware uses and saves `.patch` files your Tracker can load. This version matches **tracker-ff 1.4.0** (release tag `tracker-ff-v1.4.0`).
 
 **Open the editor: https://sbialy.github.io/ff-synth-editor/**
 
@@ -11,9 +11,11 @@ A patch editor for the synth engines of tracker-ff, the community firmware for t
 - **OpenTracker 2.x:** ACD, FAT, VAP, WTFM, PERC
 - **Polyend open source:** CHIP
 - **OpenTracker 3.x:** FM4, JU6, D-Type, CS-Type, A-Type, T-Type, 8-Type, Hand-Type, B-Type, Arc-Type
-- **FF-engines:** PHZ, Pluck
+- **FF-engines:** PHZ, Pluck, ALCO
 
-Master section: delay, reverb, mixer and limiter as on the Tracker, plus two insert slots with Dirt, Tape, Lo-Fi, BBD, Phaser, Console and Tube.
+CHIP and the OpenTracker 3.x engines are card plugins on the Tracker from tracker-ff 1.4.0 on, ALCO's wave mode File (the card's `/Waves` folder) is shown but not editable here.
+
+Master section: delay, reverb, mixer and limiter as on the Tracker, plus two insert slots with Dirt, Tape, Lo-Fi, BBD, Phaser, Console, Tube and Glue.
 
 ## How to use
 

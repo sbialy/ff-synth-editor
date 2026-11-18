@@ -1,4 +1,4 @@
-// The sync test: the editor against the firmware it is pinned to (vendor/FIRMWARE.json, a tracker-ff release tag).
+// The sync test: the editor against the firmware it is pinned to (vendor/FIRMWARE.json, a tracker-ff release tag, or a pre-release commit marked rc that every release path refuses).
 //
 // What it compares, and with what:
 //   - the engine list (engines.mk: the six built in plus the plugin engines of SYNTH_ENGINES_EXT, engines/engines.json at the tag), every id (engine_list.h: stored number, InstrumentTypeId, .patch engine id) and the release set against
@@ -22,8 +22,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
 import { newHost, ALL_ENGINES, PLK_PARAM_COUNT, PARAM_COUNTS, OT3_PARAM_COUNTS, OT3_DISPLAY, available, havePrivate, privateEngines } from "./helpers"
-import { ENGINES, EXPERIMENTAL_ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES, NOT_IN_RELEASE, POLYEND_ENGINES, OT3_MODULES } from "../server/engines"
-import { firmware, firmwareInfo } from "../server/firmware"
+import { ENGINES, EXPERIMENTAL_ENGINES, FF_ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES, NOT_IN_RELEASE, POLYEND_ENGINES, OT3_MODULES } from "../server/engines"
+import { assertReleasable, firmware, firmwareInfo } from "../server/firmware"
 import type { HostClient } from "../server/host"
 
 const root = join(import.meta.dir, "..")
@@ -81,46 +81,78 @@ function engineList(source = read("synth-open/engine_list.h")): ListEntry[] {
   }
   return out
 }
-/** the engines of the TAG in the order of engine_list.h: the ones built in (SYNTH_ENGINES_ALL) and the plugin engines (SYNTH_ENGINES_EXT) */
-const tagEngines = () => { const s = [...makeList("SYNTH_ENGINES_ALL"), ...makeList("SYNTH_ENGINES_EXT")]; return engineList().map((e) => e.name).filter((n) => s.includes(n)) }
+/** the engines of the TAG in the order of engine_list.h: the ones built in (SYNTH_ENGINES_ALL) and the plugin engines (SYNTH_ENGINES_EXT), then the plugin
+ *  engines engine_list.h does not list (engines/engines.json rows the device adds to its run time list from the .plg, FIRMWARE.json unlisted: ALCO) */
+const tagEngines = () => {
+  const s = [...makeList("SYNTH_ENGINES_ALL"), ...makeList("SYNTH_ENGINES_EXT")]
+  return [...engineList().map((e) => e.name).filter((n) => s.includes(n)), ...firmware.unlisted.map((u) => u.name)]
+}
 const num = (s: string) => Math.fround(Number(s.replace(/f$/, "")))
 
 describe("the pinned firmware", () => {
-  test("vendor/FIRMWARE.json is a tracker-ff release tag and the vendored files say the same", () => {
-    expect(firmware.tag).toMatch(/^tracker-ff-v\d+\.\d+\.\d+$/)
-    expect(firmware.version).toBe(firmware.tag.replace("tracker-ff-v", ""))
+  test("vendor/FIRMWARE.json is a tracker-ff release tag (or a pre-release commit marked rc) and the vendored files say the same", () => {
     expect(firmware.commit).toMatch(/^[0-9a-f]{40}$/)
-    expect(firmware.label).toBe(`tracker-ff ${firmware.version}`)
     const prov = readFileSync(join(root, "vendor/PROVENANCE.md"), "utf8")
-    expect(prov).toContain(`- tag: ${firmware.tag}`)
-    expect(prov).toContain(`- commit: ${firmware.commit}`)
-    expect(firmwareInfo().matches).toBe(`matches tracker-ff ${firmware.version}`)
+    if (firmware.rc) { // the pre-release pin (scripts/firmware-pin rc:<sha>@<branch>): marked as such everywhere it is shown
+      expect(firmware.tag).toBe(`rc:${firmware.rc.commit}@${firmware.rc.branch}`)
+      expect(firmware.rc.commit).toBe(firmware.commit)
+      expect(firmware.version).toMatch(/^\d+\.\d+\.\d+$/)
+      expect(firmware.label).toBe(`tracker-ff ${firmware.version} RC`)
+      expect(prov).toContain(`- PRE-RELEASE pin (rc): commit ${firmware.commit} of branch ${firmware.rc.branch}`)
+    } else {
+      expect(firmware.tag).toMatch(/^tracker-ff-v\d+\.\d+\.\d+$/)
+      expect(firmware.version).toBe(firmware.tag.replace("tracker-ff-v", ""))
+      expect(firmware.label).toBe(`tracker-ff ${firmware.version}`)
+      expect(prov).toContain(`- tag: ${firmware.tag}`)
+      expect(prov).toContain(`- commit: ${firmware.commit}`)
+    }
+    expect(firmwareInfo().matches).toBe(`matches ${firmware.label}`)
     expect(read("synth-open/engines.mk")).toContain("SYNTH_ENGINES_ALL")
     // no experimental source any more: Pluck is a release engine of the tag, and every engine of the tag is in the release image
     expect((firmware as any).experimental).toBeUndefined()
     expect(firmware.engines).toContain("PLK")
     expect(firmware.releaseEngines).toEqual(firmware.engines)
-    expect(firmware.releaseEngines.length).toBe(18)
+    expect(firmware.releaseEngines.length).toBe(19)
     expect(firmware.notInRelease).toEqual([])
     expect(firmware.builtinEngines).toEqual(makeList("SYNTH_ENGINES_ALL"))
     expect(firmware.modules.commit).toMatch(/^[0-9a-f]{40}$/)
     expect(prov).toContain(`from ${firmware.modules.repo} ${firmware.modules.tag} (commit ${firmware.modules.commit})`)
   })
 
-  test("scripts/vendor.sh takes release tags only: a raw commit or a branch is refused before anything is touched", () => {
-    for (const ref of ["88789f0", "synth-dev", "tracker-ff-v1.1", "v1.1.0"]) {
+  test("scripts/vendor.sh takes release tags only (and the one explicit rc:<full sha>@<branch> form): a raw commit or a branch is refused before anything is touched", () => {
+    for (const ref of ["88789f0", "synth-dev", "tracker-ff-v1.1", "v1.1.0", "rc:dd0b1c9c@release-1.4.0-int", "rc:release-1.4.0-int", "dd0b1c9cde2f85bc3e07bc43e1ee970f11a1e254"]) {
       const r = Bun.spawnSync(["sh", join(root, "scripts/vendor.sh"), ref], { stdout: "pipe", stderr: "pipe" })
       expect(r.exitCode).toBe(2)
-      expect(r.stderr.toString()).toContain("not a tracker-ff release tag")
+      expect(r.stderr.toString()).toMatch(/not a tracker-ff release tag|is not a pre-release pin \(rc:<40 hex commit>@<branch>\)/)
     }
+  })
+
+  test("a pre-release pin (rc) is refused by every release path: the release server, the static site", () => {
+    const rc = { ...firmware, rc: { commit: "0".repeat(40), branch: "release-x-int" }, label: "tracker-ff 9.9.9 RC" }
+    const tagged = { ...firmware, rc: null, tag: "tracker-ff-v9.9.9", label: "tracker-ff 9.9.9" }
+    const was = process.env.POLY_ALLOW_RC
+    try {
+      process.env.POLY_ALLOW_RC = "0" // (the tests otherwise allow it, NODE_ENV=test)
+      expect(() => assertReleasable(rc, "the static site")).toThrow(/pre-release/)
+      expect(() => assertReleasable(tagged, "the static site")).not.toThrow()
+      process.env.POLY_ALLOW_RC = "1"
+      expect(() => assertReleasable(rc, "the static site")).not.toThrow()
+    } finally {
+      if (was === undefined) delete process.env.POLY_ALLOW_RC
+      else process.env.POLY_ALLOW_RC = was
+    }
+    // the static site and the release server call it before anything else
+    expect(readFileSync(join(root, "scripts/pages.ts"), "utf8")).toMatch(/assertReleasable\(firmware, "the static site/)
+    expect(readFileSync(join(root, "server/index.ts"), "utf8")).toMatch(/if \(release\) assertReleasable\(firmware/)
   })
 
   test("the firmware's engine set (engines.mk) is the editor's: host, server, tests and the release set", () => {
     const diffs: string[] = []
-    const all = tagEngines() // the tag's 18: six built in, twelve plugin engines
-    expect(makeList("SYNTH_ENGINES_ALL")).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP"])
+    const all = tagEngines() // 1.4.0's 19: five built in, fourteen plugin engines (ALCO not in engine_list.h)
+    expect(makeList("SYNTH_ENGINES_ALL")).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
     expect(makeList("SYNTH_ENGINES_STOCK")).toEqual(makeList("SYNTH_ENGINES_ALL"))
-    expect(all.length).toBe(18)
+    expect(firmware.unlisted.map((u) => u.name)).toEqual(["ALCO"])
+    expect(all.length).toBe(19)
     const same = (what: string, a: string[], b: string[]) => {
       for (const x of a) if (!b.includes(x)) diffs.push(`${what}: ${x} is in the firmware but not in the editor`)
       for (const x of b) if (!a.includes(x)) diffs.push(`${what}: ${x} is in the editor but not in the firmware`)
@@ -130,13 +162,14 @@ describe("the pinned firmware", () => {
     same("host engine list", without([...all, ...EXPERIMENTAL_ENGINES]), editorEngines.map((e) => e.name))
     same("server ENGINES", [...all, ...EXPERIMENTAL_ENGINES], ENGINES) // (the static list, whatever modules are installed)
     same("server experimental engines", [], [...EXPERIMENTAL_ENGINES])
-    same("server POLYEND_ENGINES + OT3_MODULES + PLK", all, [...POLYEND_ENGINES, ...Object.keys(OT3_MODULES), "PLK"])
-    same("test helper ALL_ENGINES + PHZ + PLK", all, [...ALL_ENGINES, "PHZ", "PLK"]) // the helpers keep PHZ and PLK apart (private)
-    same("server OT3_MODULES = the tracker-engines-os engines", firmware.modules.engines, Object.keys(OT3_MODULES))
+    same("server POLYEND_ENGINES + OT3_MODULES + FF_ENGINES", all, [...POLYEND_ENGINES, ...Object.keys(OT3_MODULES), ...FF_ENGINES])
+    same("test helper ALL_ENGINES + PHZ + PLK + ALCO", all, [...ALL_ENGINES, "PHZ", "PLK", "ALCO"]) // the helpers keep the private ones apart
+    // 1.4.0: tracker-engines-os also carries CHIP (Polyend's, a plugin since 1.3.0), the OpenTracker 3.x ports are the rest
+    same("server OT3_MODULES + CHIP = the tracker-engines-os engines", firmware.modules.engines, [...Object.keys(OT3_MODULES), "CHIP"])
     same("release set", all.filter((e) => !NOT_IN_RELEASE.includes(e)), [...FIRMWARE_ENGINES])
     same("release set in FIRMWARE.json", all.filter((e) => !firmware.notInRelease.includes(e)), firmware.releaseEngines)
     // the engines the release leaves out are real engines of the tree, and the editor marks every other one as on the Tracker
-    for (const e of NOT_IN_RELEASE) diffs.push(`notInRelease: ${e}, the 1.2.0 release image has every engine`)
+    for (const e of NOT_IN_RELEASE) diffs.push(`notInRelease: ${e}, the 1.4.0 release image has every engine`)
     for (const e of HIDDEN_ENGINES) diffs.push(`hidden: ${e}, every engine of the release image is on the page`)
     // the order of the firmware list is kept inside each of the editor's two groups
     const order = (names: string[]) => names.map((n) => all.indexOf(n)).filter((i) => i >= 0)
@@ -147,6 +180,7 @@ describe("the pinned firmware", () => {
     same("group polyend-oss", without(["CHIP"]), groupNames("polyend-oss"))
     same("group phz", without(["PHZ"]), groupNames("phz"))
     same("group plk", without(["PLK"]), groupNames("plk"))
+    same("group alco", without(["ALCO"]), groupNames("alco"))
     same("group experimental", [], groupNames("experimental"))
     expect(diffs).toEqual([])
   })
@@ -154,7 +188,10 @@ describe("the pinned firmware", () => {
   test("every id: stored number, InstrumentTypeId, .patch engine id (engine_list.h text vs the host vs the editor)", async () => {
     const diffs: string[] = []
     const list = engineList()
-    expect(list.map((e) => e.name)).toEqual(firmware.engines) // engine_list.h lists every engine of the tag, built in or plugin, in the list order
+    // engine_list.h lists every engine of the tag, built in or plugin, in the list order, except the plugin rows the device adds at run time (ALCO)
+    const unlisted = firmware.unlisted.map((u) => u.name)
+    expect(list.map((e) => e.name)).toEqual(firmware.engines.filter((n) => !unlisted.includes(n)))
+    expect(firmware.engines.slice(-unlisted.length)).toEqual(unlisted)
     const seen = { stored: new Map<number, string>(), typeId: new Map<number, string>(), patchId: new Map<number, string>() }
     for (const e of list) {
       for (const k of ["stored", "typeId", "patchId"] as const) {
@@ -181,6 +218,14 @@ describe("the pinned firmware", () => {
     expect(list.map((e) => e.stored)).toEqual([0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
     // ... and Pluck, our own, 18 / 0x8A, after Arc-Type
     expect(list.at(-1)).toEqual({ name: "PLK", stored: 18, typeId: 0x8a, def: "kPlkDef", patchId: 0x8a })
+    // ALCO (ours, 1.3.0 on) has no engine_list.h line: its numbers are the engines.json row the device reads from the .plg, stored 22, 0x8E, free in the list
+    expect(firmware.unlisted).toEqual([{ name: "ALCO", id: "alco", stored: 22, patchEngine: 0x8e, typeId: 0x8e }])
+    for (const u of firmware.unlisted) {
+      expect(list.some((e) => e.stored === u.stored || e.typeId === u.typeId || e.patchId === u.patchEngine)).toBe(false)
+      const ed = editorEngines.find((x) => x.name === u.name)
+      if (ed) expect([ed.stored, ed.typeId, ed.engineId]).toEqual([u.stored, u.typeId, u.patchEngine])
+      if (metas[u.name]) expect([metas[u.name].typeId, metas[u.name].engineId]).toEqual([u.typeId, u.patchEngine])
+    }
   })
 
   test("every parameter slot, range, default, curve, value format, enum name, section and default macro (firmware tables vs what the editor serves)", () => {
@@ -195,7 +240,8 @@ describe("the pinned firmware", () => {
       const at = (i: number) => `engine ${r.name} param ${i} '${r.params[i]?.name}'`
       eq(`engine ${r.name} parameter count`, r.params.length, m.params.length)
       eq(`engine ${r.name} volume parameter`, r.volumeParam, m.volumeParam)
-      eq(`engine ${r.name} voice cap`, r.maxVoices, m.maxVoices)
+      // (the cap the editor reports: at most 4 for every engine, the voices test below)
+      eq(`engine ${r.name} voice cap`, Math.min(r.maxVoices, 4), m.maxVoices)
       for (let i = 0; i < Math.min(r.params.length, m.params.length); i++) {
         const f = r.params[i], e = m.params[i]
         eq(`${at(i)} id`, i, e.id)
@@ -225,7 +271,8 @@ describe("the pinned firmware", () => {
       BTYPE: "engine_btype", ARCTYPE: "engine_arc", PLK: "engine_pluck",
     }
     // PERC, VAP, WTFM and PHZ build part of their tables with macros (token pasting, row generators): their rows are not all literal text, the dump above covers them
-    const rowRe = /\{\s*"((?:[^"\\]|\\.)*)"\s*,\s*([-+]?[0-9.]+f?)\s*,\s*([-+]?[0-9.]+f?)\s*,\s*([-+]?[0-9.]+f?)\s*,\s*F::(k\w+)\s*,\s*C::(k\w+)\s*,/g
+    // a bound may be a named constant (1.4: "Chord", max PLUG_CHORD_COUNT - 1): the row still counts, the dump above checks that number
+    const rowRe = /\{\s*"((?:[^"\\]|\\.)*)"\s*,\s*([-+]?[0-9.]+f?|[A-Za-z_][\w:]*(?:\s*[-+]\s*\d+)?)\s*,\s*([-+]?[0-9.]+f?|[A-Za-z_][\w:]*(?:\s*[-+]\s*\d+)?)\s*,\s*([-+]?[0-9.]+f?|[A-Za-z_][\w:]*(?:\s*[-+]\s*\d+)?)\s*,\s*F::(k\w+)\s*,\s*C::(k\w+)\s*,/g
     const fmtOf = (k: string) => k.replace(/^k/, "").replace(/^./, (c) => c.toLowerCase())
     for (const [engine, file] of Object.entries(files)) {
       if (noPrivateEngines.includes(engine) || !existsSync(join(vendor, `synth-open/${file}.cpp`))) continue // (private source: only with POLY_PRIVATE_SOURCE=1)
@@ -234,38 +281,49 @@ describe("the pinned firmware", () => {
       if (rows.length !== r.params.length) { diffs.push(`engine ${engine}: ${rows.length} literal rows in ${file}.cpp, ${r.params.length} parameters in the firmware table`); continue }
       rows.forEach((m, i) => {
         const f = r.params[i]
-        const row = { name: m[1], def: num(m[2]!), min: num(m[3]!), max: num(m[4]!), fmt: fmtOf(m[5]!), curve: m[6] }
-        const curve = { kLinear: "linear", kExp: "exp", kSteep: "expSteep", kPower: "power" }[m[6]!]
         const want = { name: f.name, def: Math.fround(f.def), min: Math.fround(f.min), max: Math.fround(f.max), fmt: f.fmt, curve: f.curve }
+        const bound = (t: string, dumped: number) => (/^[-+]?[0-9.]+f?$/.test(t) ? num(t) : dumped) // (a named constant: the dumped value)
+        const row = { name: m[1], def: bound(m[2]!, want.def), min: bound(m[3]!, want.min), max: bound(m[4]!, want.max), fmt: fmtOf(m[5]!), curve: m[6] }
+        const curve = { kLinear: "linear", kExp: "exp", kSteep: "expSteep", kPower: "power" }[m[6]!]
         if (JSON.stringify({ ...row, curve }) !== JSON.stringify(want)) diffs.push(`engine ${engine} param ${i} '${f.name}': ${file}.cpp says ${JSON.stringify({ ...row, curve })}, the host dumped ${JSON.stringify(want)}`)
       })
     }
     expect(diffs).toEqual([])
   })
 
-  test("voices: the firmware cap (kMaxVoicesPerInstrument, 1 for the kit engines) is what the editor reports, anything above it is editor only", () => {
+  test("voices: the firmware cap (4 for every engine on the Instrument Parameters page and in playback, 1 for the kit engines) is what the editor reports, anything above it is editor only", () => {
     const cap = Number(read("synth-open/open_engine.h").match(/constexpr int kMaxVoicesPerInstrument\s*=\s*(\d+)/)![1])
+    // plug_abi.h: a plugin declares max_voices 1..4 (only the Synth play page lifts a 4 to 8, open::pageVoiceCap)
+    const plugMax = Number(readFileSync(join(root, "host/sdk/plug_abi.h"), "utf8").match(/uint32_t max_voices;\s*\/\/ voices per instrument, 1\.\.(\d+)/)![1])
+    // open_load.h: outside the Synth play page (the default pool) pageVoiceCap stops every engine at the pool, a built-in's 8 records included
+    const load = read("synth-open/open_load.h")
+    const partMax = Number(load.match(/constexpr int kDefaultVoiceBudget\s*=\s*(\d+)/)![1])
+    expect(partMax).toBe(4)
+    expect(load).toMatch(/inline int pageVoiceCap\(int cap\)\s*\{\s*return voiceBudget\(\) > kDefaultVoiceBudget \? \(cap == 4 \? kPageVoicesPerPart : cap\) : \(cap < kDefaultVoiceBudget \? cap : kDefaultVoiceBudget\);/)
     const diffs: string[] = []
     for (const e of editorEngines) {
       const r = raw.find((x) => x.name === e.name)
+      if (!r) { if (!firmware.unlisted.some((u) => u.name === e.name)) diffs.push(`engine ${e.name}: not in the firmware tables`); else if (e.maxVoices > plugMax) diffs.push(`engine ${e.name}: ${e.maxVoices} voices`); continue }
       const kit = r.maxVoices === 1
-      if (e.maxVoices !== r.maxVoices) diffs.push(`engine ${e.name} voice cap: firmware ${r.maxVoices}, editor ${e.maxVoices}`)
-      if (!kit && r.maxVoices !== cap) diffs.push(`engine ${e.name}: EngineDef::maxVoices ${r.maxVoices} is neither kMaxVoicesPerInstrument ${cap} nor 1`)
+      const want = Math.min(r.maxVoices, plugMax, partMax)
+      if (e.maxVoices !== want) diffs.push(`engine ${e.name} voice cap: firmware ${want}, editor ${e.maxVoices}`)
+      // a source-linked engine's table says the shim's 8, a runtime module's EngineDef carries the max_voices its plugin declares
+      if (!kit && r.maxVoices !== cap && r.maxVoices !== plugMax) diffs.push(`engine ${e.name}: EngineDef::maxVoices ${r.maxVoices} is neither kMaxVoicesPerInstrument ${cap}, the plugin limit ${plugMax} nor 1`)
       if (e.editorMaxVoices !== (kit ? 1 : 8)) diffs.push(`engine ${e.name} editor voices: ${e.editorMaxVoices}`)
     }
     expect(diffs).toEqual([])
     expect(editorEngines.filter((e) => e.maxVoices === 1).map((e) => e.name)).toEqual(["PERC", "TTYPE"])
-    expect(cap).toBe(4)
+    expect([cap, plugMax]).toEqual([8, 4])
   })
 
   test("the editor's own expectations (test helpers, display names, UI groups) follow the firmware", () => {
     const diffs: string[] = []
     for (const e of editorEngines) {
-      const want = PARAM_COUNTS[e.name] ?? OT3_PARAM_COUNTS[e.name] ?? (e.name === "PHZ" ? 62 : e.name === "PLK" ? PLK_PARAM_COUNT : undefined)
+      const want = PARAM_COUNTS[e.name] ?? OT3_PARAM_COUNTS[e.name] ?? (e.name === "PHZ" ? 62 : e.name === "PLK" ? PLK_PARAM_COUNT : e.name === "ALCO" ? 74 : undefined)
       if (want !== e.params) diffs.push(`engine ${e.name}: the test helpers expect ${want} parameters, the firmware has ${e.params}`)
       const ot3 = Object.keys(OT3_DISPLAY).includes(e.name)
       if ((e.group === "ot3") !== ot3) diffs.push(`engine ${e.name}: group ${e.group}`)
-      const group = ot3 ? "ot3" : e.name === "PHZ" ? "phz" : e.name === "PLK" ? "plk" : e.name === "CHIP" ? "polyend-oss" : "polyend"
+      const group = ot3 ? "ot3" : e.name === "PHZ" ? "phz" : e.name === "PLK" ? "plk" : e.name === "ALCO" ? "alco" : e.name === "CHIP" ? "polyend-oss" : "polyend"
       if (e.group !== group) diffs.push(`engine ${e.name}: group ${e.group}, expected ${group}`)
       if (ot3 && e.display !== OT3_DISPLAY[e.name]) diffs.push(`engine ${e.name}: display name '${e.display}', expected '${OT3_DISPLAY[e.name]}'`)
     }
@@ -275,6 +333,8 @@ describe("the pinned firmware", () => {
   test("algorithm 2 keeps its key: engine ids and parameter slots equal those in the frozen golden fixture", () => {
     // golden-algo2.json carries the metadata its vectors were made on and is never regenerated. algo 2 keys its PRNG by engine id and by the
     // parameter's .patch slot (= its id here): if the firmware moved either, replaying an old recipe would roll other numbers. Reported, never "fixed" by editing a frozen file.
+    // An engine may gain parameters at the end (1.4.0: ACD Chord Mode, Chord, Strum and JU6 Chord Mode, Chord, Voicing, Strum): the old slots keep their numbers,
+    // an old recipe rolls the new slots too and ends in other patch bytes (the "other patch bytes" warning). A lost or moved slot is reported.
     const golden = JSON.parse(readFileSync(join(import.meta.dir, "fixtures/golden-algo2.json"), "utf8"))
     const diffs: string[] = []
     for (const [name, g] of Object.entries<any>(golden.engines)) {
@@ -282,7 +342,7 @@ describe("the pinned firmware", () => {
       if (!m && noPrivateEngines.includes(name)) continue
       if (!m) { diffs.push(`engine ${name}: in the golden fixture, not in the editor`); continue }
       if (g.meta.engineId !== m.engineId) diffs.push(`engine ${name} id: golden ${g.meta.engineId}, now ${m.engineId}`)
-      if (g.meta.params.length !== m.params.length) diffs.push(`engine ${name} parameter count: golden ${g.meta.params.length}, now ${m.params.length}`)
+      if (g.meta.params.length > m.params.length) diffs.push(`engine ${name} parameter count: golden ${g.meta.params.length}, now ${m.params.length}`)
       g.meta.params.forEach((p: any, i: number) => {
         const n = m.params[i]
         if (!n) return
@@ -302,9 +362,7 @@ describe("the vendored tree", () => {
   })
 
   const poly = process.env.POLY_REPO ?? "/nonexistent"
-  const haveTag = existsSync(join(poly, ".git")) && (() => {
-    try { return execFileSync("git", ["-C", poly, "rev-parse", "--verify", "-q", `refs/tags/${firmware.tag}^{commit}`]).toString().trim() === firmware.commit } catch { return false }
-  })()
+  const haveTag = existsSync(join(poly, ".git")) && pinIn(poly)
   const osRepo = process.env.POLY_ENGINES_OS_REPO ?? "/nonexistent"
   const haveOs = existsSync(join(osRepo, ".git")) && (() => {
     try { return execFileSync("git", ["-C", osRepo, "rev-parse", "--verify", "-q", `${firmware.modules.commit}^{commit}`]).toString().trim() === firmware.modules.commit } catch { return false }
@@ -314,7 +372,8 @@ describe("the vendored tree", () => {
     // the private files (PHZ and PLK) are the engines tag's bytes, checked in the test below, not the firmware tag's
     const experimental = new Set([...firmware.private.files])
     // the engine tables and DSP of the OpenTracker engines (and their headers) come from the module repository
-    const fromOs = (f: string) => /^synth-open\/(engine_(ju6|fm4|dtype|cstype|atype|ttype|eight|hand|btype|arc)\.cpp|ot-synths\/)/.test(f)
+    // (1.4.0: CHIP too, engine_chip.cpp, chip_voice.cpp and chip_share.h)
+    const fromOs = (f: string) => /^synth-open\/(engine_(ju6|fm4|dtype|cstype|atype|ttype|eight|hand|btype|arc|chip)\.cpp|chip_voice\.cpp|chip_share\.h|ot-synths\/)/.test(f)
     const renamed: Record<string, string> = { // licence texts vendor.sh copies under another name
       "LICENSE-fmt-MIT.rst": "util/3rdparty/fmt/LICENSE.rst", "LICENSE-tracker-ce-MIT-clone-restriction": "LICENSE",
       "LICENSE-OpenTracker-Apache-2.0": "licenses/LICENSE-OpenTracker-Apache-2.0.txt",
@@ -335,16 +394,13 @@ describe("the vendored tree", () => {
     }
     expect(diffs).toEqual([])
     expect(n).toBeGreaterThan(150)
-    // the OpenTracker sources minus engine_atype.cpp (overlay), the ten DSP headers and the licence came from tracker-engines-os
-    expect(os).toBe(firmware.modules.files.length - 1 + 10 + 1)
+    // the module sources minus engine_atype.cpp (overlay), the ten DSP headers, CHIP's chip_share.h and the licence came from tracker-engines-os
+    expect(os).toBe(firmware.modules.files.length - 1 + 10 + 1 + 1)
   }, 120_000)
 })
 
-// ---- the plugin engines of the tag: the module pins of engines/external.lock.json, and Pluck (PLK), private, a release engine since tracker-ff 1.2.0
-const PHZ_JSON_PUBLISHED = "95ea12cc347b5890d173476e6bac0cf4574ee3f4699c6b6d4a43cd5fef1a923d" // sha256 of phz.json in the engines-v1.2.1 release
-// engines-v1.2.1 and effects-v1.0.1 re-issue the .json manifests of engines-v1.2.0 and effects-v1.0.0 (they no longer name a private repository), the .wasm files
-// are byte identical. The lock pins the re-issues, the firmware tag's external.lock.json still pins the first releases.
-const REISSUE = { engines: ["engines-v1.2.1", "0bb42061d4921c2ea2a1c55dd5ec527f32fd24c0"], effects: ["effects-v1.0.1", "5ee21dee1df0c015a1e01b48d320e5637985fa85"] }
+// ---- the plugin engines of the tag: the module pins of engines/external.lock.json, and our own PHZ, PLK (a release engine since tracker-ff 1.2.0) and ALCO (1.3.0)
+// From 1.4.0 on modules.lock.json is the firmware's external.lock.json for all four sets (tag, commit, sha256 of every file): no re-issue, no override.
 describe("the plugin engines (module repositories pinned by the tag's engines/external.lock.json)", () => {
   const poly = process.env.POLY_REPO ?? "/nonexistent"
   const git = (...args: string[]) => execFileSync("git", ["-C", poly, ...args], { maxBuffer: 64 << 20, stdio: ["ignore", "pipe", "pipe"] })
@@ -358,33 +414,27 @@ describe("the plugin engines (module repositories pinned by the tag's engines/ex
   const commitOf = (path: string) => (pe.override && /pluck/.test(path) ? pe.override.commit : pe.commit)
   const fromPriv = (path: string) => privGit("show", `${commitOf(path)}:src/${path}`).toString("utf8")
 
-  test.skipIf(!haveTag())("the module pins are the tag's: the public module repository for the OpenTracker engines, the engines repository for PHZ and PLK, and modules.lock.json agrees", () => {
+  test.skipIf(!haveTag())("the module pins are the tag's: the public module repository for the OpenTracker engines, the engines repository for PHZ, PLK and ALCO, and modules.lock.json agrees", () => {
     const ext = JSON.parse(fromTag("engines/external.lock.json")).sets
     expect([firmware.modules.repo, firmware.modules.tag, firmware.modules.commit]).toEqual([ext["engines-os"].repo, ext["engines-os"].tag, ext["engines-os"].tag_commit])
     expect([pe.tag, pe.commit]).toEqual([ext.engines.tag, ext.engines.tag_commit])
-    const all0 = JSON.parse(readFileSync(join(root, "modules.lock.json"), "utf8")).sets
-    const lock = all0.engines
-    expect([lock.tag, lock.tag_commit]).toEqual(REISSUE.engines)
-    expect([all0.effects.tag, all0.effects.tag_commit]).toEqual(REISSUE.effects)
-    for (const f of Object.keys(ext.effects.files)) if (f.endsWith(".wasm")) expect([f, all0.effects.files[f]]).toEqual([f, ext.effects.files[f]])
-    // the module files the editor loads for PHZ are the ones the tag pins (sha256), PLK is the override (PLK 1.1, the pluck.plg of the release zip)
-    expect(["phz.wasm", lock.files["phz.wasm"]]).toEqual(["phz.wasm", ext.engines.files["phz.wasm"]])
-    // phz.json is the re-issued manifest of engines-v1.2.1 (the tag's external.lock.json pins the first one): only its "notice" text changed, the wasm is bit identical
-    expect(["phz.json", lock.files["phz.json"]]).toEqual(["phz.json", PHZ_JSON_PUBLISHED])
-    expect(pe.override).toMatchObject({ engine: "PLK", version: "1.1.0", plg_sha256: "fcabdc0ac8b540f02b3c62b1bc6749a08d1486e899a7629d57411aa018500bc0" })
-    expect(lock.files["pluck.wasm"]).toBe(pe.override!.wasm_sha256)
-    expect(lock.overrides.pluck).toMatchObject({ commit: pe.override!.commit, wasm_sha256: pe.override!.wasm_sha256, plg_sha256: pe.override!.plg_sha256 })
-    // the public module sets are the published releases the tag pins: repository, tag, commit and every file's sha256
+    // every set of modules.lock.json is the published release the firmware pins: repository (the public ones, the private ones name none), tag, commit and every file's sha256
     const all = JSON.parse(readFileSync(join(root, "modules.lock.json"), "utf8")).sets
-    for (const n of ["engines-os", "effects-os"]) {
+    expect(Object.keys(all).sort()).toEqual(Object.keys(ext).sort())
+    for (const n of Object.keys(ext)) {
       const l = all[n], e = ext[n]
-      expect([n, l.repo, l.tag, l.tag_commit, l.tag_status]).toEqual([n, e.repo, e.tag, e.tag_commit, "published"])
+      expect([n, l.tag, l.tag_commit, l.tag_status]).toEqual([n, e.tag, e.tag_commit, "published"])
+      if (l.visibility !== "private") expect([n, l.repo]).toEqual([n, e.repo])
+      expect([n, l.overrides ?? null]).toEqual([n, null])
       for (const [f, h] of Object.entries({ ...e.files, ...e.notice_files })) if (/\.(wasm|json|md|txt)$/.test(f)) expect([n, f, l.files[f]]).toEqual([n, f, h])
     }
-    // every engine row the tag ships (no optional group in 1.2.0) is an engine of the editor, with the same numbers
+    expect(pe.override).toBeNull() // engines-v1.4.3 has PLK 1.1
+    // every engine row the tag ships (no optional group) is an engine of the editor, with the same numbers: the SYNTH_ENGINES_EXT ones from engine_list.h,
+    // the others (ALCO) from FIRMWARE.json unlisted, the run time list entry the device makes from the .plg
     const rows = JSON.parse(fromTag("engines/engines.json")).engines.filter((e: any) => !e.optional)
-    expect(rows.map((e: any) => e.name).sort()).toEqual(makeList("SYNTH_ENGINES_EXT").sort())
-    const list = engineList()
+    const unlisted = firmware.unlisted.map((u) => u.name)
+    expect(rows.map((e: any) => e.name).sort()).toEqual([...makeList("SYNTH_ENGINES_EXT"), ...unlisted].sort())
+    const list = [...engineList(), ...firmware.unlisted.map((u) => ({ name: u.name, stored: u.stored, typeId: u.typeId, patchId: u.patchEngine }))]
     const diffs: string[] = []
     for (const r of rows) {
       const l = list.find((e) => e.name === r.name)
@@ -397,9 +447,9 @@ describe("the plugin engines (module repositories pinned by the tag's engines/ex
     expect(diffs).toEqual([])
   })
 
-  test("the PHZ and PLK source is in no tracked file, git ignored where it is on disk, and the engines release tag's bytes", () => {
+  test("the PHZ, PLK and ALCO source is in no tracked file, git ignored where it is on disk, and the engines release tag's bytes", () => {
     expect(pe.repo).toBe("ff-engines")
-    expect(pe.engines).toEqual(["PHZ", "PLK"])
+    expect(pe.engines).toEqual(["PHZ", "PLK", "ALCO"])
     expect(pe.commit).toMatch(/^[0-9a-f]{40}$/)
     const prov = readFileSync(join(root, "vendor/PROVENANCE.md"), "utf8")
     expect(prov).toContain(`ff-engines ${pe.tag} (commit ${pe.commit})`)
@@ -459,7 +509,15 @@ describe("the plugin engines (module repositories pinned by the tag's engines/ex
     expect(list.filter((e) => e.stored === 18 || e.typeId === 0x8a || e.patchId === 0x8a).map((e) => e.name)).toEqual(["PLK"])
   })
 })
+/** the firmware repository (POLY_REPO) has the pinned commit: the release tag, or for a pre-release pin the commit on its branch */
+function pinIn(poly: string): boolean {
+  const git = (...args: string[]) => execFileSync("git", ["-C", poly, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim()
+  try {
+    if (firmware.rc) return git("rev-parse", "--verify", "-q", `${firmware.commit}^{commit}`) === firmware.commit
+      && Bun.spawnSync(["git", "-C", poly, "merge-base", "--is-ancestor", firmware.commit, `refs/heads/${firmware.rc.branch}`]).exitCode === 0
+    return git("rev-parse", "--verify", "-q", `refs/tags/${firmware.tag}^{commit}`) === firmware.commit
+  } catch { return false }
+}
 function haveTag(): boolean {
-  const poly = process.env.POLY_REPO ?? "/nonexistent"
-  try { return execFileSync("git", ["-C", poly, "rev-parse", "--verify", "-q", `refs/tags/${firmware.tag}^{commit}`]).toString().trim() === firmware.commit } catch { return false }
+  return pinIn(process.env.POLY_REPO ?? "/nonexistent")
 }

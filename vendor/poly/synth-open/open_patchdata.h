@@ -28,11 +28,76 @@ struct PatchMacroData
     float amount[kMacroTargets] = {};
 };
 
+// Macro depth mode (per patch). Add: a macro moves a parameter by amount * macro * (max - min). Scale: the depth is
+// relative to the headroom, +100 % sweeps base -> max and -100 % base -> min over the full macro travel.
+// File: top-level field 100 (varint), 1 = Scale. Absent = Add, so every existing file loads as Add and an Add patch
+// is written without the field (byte identical to what older firmware wrote).
+constexpr uint32_t kMacroModeField = 100;
+constexpr uint8_t kMacroModeAdd = 0;
+constexpr uint8_t kMacroModeScale = 1;
+
+// Wave file references (per patch, optional). An engine parameter that holds an index into the card's /Waves list (ALCO A File and B File)
+// can carry the file's path as well, so the patch plays the same file on a card whose list is another one (more files, fewer, the 1,024
+// path cap of the list). File: top-level field 101, repeated, one per reference, {1 param (varint), 2 path (bytes), 3 index (varint)}, zero
+// varints omitted, written ascending by param, and only when a reference exists (a patch without any is byte identical to what older
+// firmware wrote, which keeps a field it does not know and ignores it). `index` is the value the engine parameter had when the path was
+// stored: a reference is in force only while the parameter still has that value, so an older firmware that changes the parameter (and
+// keeps the field) switches the reference off by itself. synth-open/wave_path.h wavePathOk() says what a path may be.
+constexpr uint32_t kWaveField = 101;
+constexpr int kWaveRefs = 4;             // references per patch (ALCO uses 2), more in a file are kept raw and not used
+constexpr int kWavePath = 48;            // PLUG_FILES_PATH: bytes of a path with its NUL
+
+struct WaveRef
+{
+    int16_t param = -1;                  // engine parameter index, -1: unused entry
+    int16_t index = 0;                   // the parameter's value when the path was stored (0: the list does not reach the file)
+    char path[kWavePath] = {};
+};
+
+struct WaveRefs
+{
+    int8_t n = 0;
+    WaveRef ref[kWaveRefs];
+    int find(int param) const
+    {
+        for (int i = 0; i < n; i++)
+        {
+            if (ref[i].param == param)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+};
+
 struct PatchExtra
 {
     uint16_t len = 0;
     bool hasNames = false;               // the raw bytes hold the four name fields
     uint8_t bytes[kRawMax] = {};
+};
+
+// What a file has beyond the engine in the firmware: a patch saved with a newer release of the engine has more parameters than the older
+// engine .plg reports (PLK 1.1 appended Vel Bright and Body to PLK 1.0). The values past the engine's table, and the macro targets that point
+// at them, are kept as they were read and written back by exportData, so an older engine saving the patch does not cut them off (the same
+// idea as PatchExtra for the unknown fields). Loading is not affected, the engine never sees them. Bounded: the first kTailParams unknown
+// values and kTailTargets targets are kept, the rest is dropped and logged (LOGE, "patch tail dropped").
+constexpr int kTailParams = 8;           // unknown trailing parameter values kept (32 B)
+constexpr int kTailTargets = 8;          // macro targets on unknown parameters kept (64 B)
+
+struct PatchTail
+{
+    uint8_t nValues = 0;                 // file parameter count - engine parameter count, at most kTailParams
+    uint8_t nTargets = 0;
+    float values[kTailParams] = {};      // parameters count .. count + nValues - 1, NaN = absent
+    struct Target
+    {
+        int16_t param = 0;               // index in the file, count .. count + nValues - 1
+        uint8_t macro = 0;
+        uint8_t slot = 0;                // position in the macro's target list
+        float amount = 0.0f;             // as read, not clamped
+    } target[kTailTargets];
 };
 
 // ---- synth automation (.patch field 64, synth-open/open_mod.h has the run time and the rules)
@@ -87,8 +152,10 @@ struct PatchData
     int nParams = 0;
     float values[kMaxParams] = {};       // NaN = absent (the parameter default)
     int nMacros = 0;
+    uint8_t macroMode = kMacroModeAdd;   // field 100, absent = Add
     PatchMacroData macros[kPatchMacros];
     ModSlot mod[kModSlots];              // all Off: field 64 is not written (a patch without automation is as before)
+    WaveRefs waves;                      // field 101, none: not written
     PatchExtra extra;
 };
 
@@ -99,6 +166,7 @@ size_t encodePatch(const PatchData& p, uint8_t* out, size_t cap);    // bytes wr
 bool modAnyOn(const ModSlot* slots);    // some slot is not Off
 #ifdef OPEN_HOST_TEST
 extern bool gModDecodeOff;              // host test: decode as an image without automation (field 64 stays raw)
+extern int gPatchTailDropped;           // host test: values and targets that did not fit the PatchTail (the unit logs them)
 #endif
 
 } // namespace polysynth::open

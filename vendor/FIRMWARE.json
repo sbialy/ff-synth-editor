@@ -1,30 +1,33 @@
 {
   "name": "tracker-ff",
-  "tag": "tracker-ff-v1.2.0",
-  "version": "1.2.0",
-  "commit": "9ef9dc54c3953d7ac8777b3e99383f5f8ccc992d",
-  "tagObject": "9c3b9b80fb4e75b50509e8cf0d4a5ff5b1bf5cb9",
-  "commitDate": "2026-11-09",
-  "label": "tracker-ff 1.2.0",
-  "engines": ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK"],
-  "builtinEngines": ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP"],
+  "tag": "tracker-ff-v1.4.0",
+  "version": "1.4.0",
+  "commit": "37bb158492f95a54dd710476d17677fc57559657",
+  "tagObject": "3ecee342cf9cf61ff97cf02544981c2c546a7308",
+  "rc": null,
+  "commitDate": "2026-11-18",
+  "label": "tracker-ff 1.4.0",
+  "engines": ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK", "ALCO"],
+  "builtinEngines": ["ACD", "FAT", "VAP", "WTFM", "PERC"],
   "defaultEngines": ["ACD", "FAT", "VAP", "WTFM"],
-  "releaseEngines": ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK"],
+  "releaseEngines": ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK", "ALCO"],
   "notInRelease": [],
+  "unlisted": [{"name": "ALCO", "id": "alco", "stored": 22, "patchEngine": 142, "typeId": 142}],
   "modules": {
     "repo": "sbialy/tracker-engines-os",
-    "tag": "v1.2.0",
-    "commit": "f20ded8ad84e8acb6ea61f3c8b7c4fa7653af718",
-    "engines": ["JU6", "FM4", "BTYPE", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "ARCTYPE"],
-    "files": ["synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp", "synth-open/engine_fm4.cpp", "synth-open/ot-synths/fm4/fm4.cpp", "synth-open/engine_btype.cpp", "synth-open/ot-synths/btype/btype.cpp", "synth-open/engine_dtype.cpp", "synth-open/ot-synths/dtype/dtype.cpp", "synth-open/engine_cstype.cpp", "synth-open/ot-synths/cstype/cstype.cpp", "synth-open/engine_atype.cpp", "synth-open/ot-synths/atype/atype.cpp", "synth-open/engine_ttype.cpp", "synth-open/ot-synths/ttype/ttype.cpp", "synth-open/engine_eight.cpp", "synth-open/ot-synths/eight/eight.cpp", "synth-open/engine_hand.cpp", "synth-open/ot-synths/hand/hand.cpp", "synth-open/engine_arc.cpp", "synth-open/ot-synths/arc/arc.cpp"]
+    "tag": "v1.4.0",
+    "commit": "b6060d47db8b0b7e2ec52e457b0872ec70dd9440",
+    "engines": ["JU6", "FM4", "BTYPE", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "ARCTYPE", "CHIP"],
+    "files": ["synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp", "synth-open/engine_fm4.cpp", "synth-open/ot-synths/fm4/fm4.cpp", "synth-open/engine_btype.cpp", "synth-open/ot-synths/btype/btype.cpp", "synth-open/engine_dtype.cpp", "synth-open/ot-synths/dtype/dtype.cpp", "synth-open/engine_cstype.cpp", "synth-open/ot-synths/cstype/cstype.cpp", "synth-open/engine_atype.cpp", "synth-open/ot-synths/atype/atype.cpp", "synth-open/engine_ttype.cpp", "synth-open/ot-synths/ttype/ttype.cpp", "synth-open/engine_eight.cpp", "synth-open/ot-synths/eight/eight.cpp", "synth-open/engine_hand.cpp", "synth-open/ot-synths/hand/hand.cpp", "synth-open/engine_arc.cpp", "synth-open/ot-synths/arc/arc.cpp", "synth-open/engine_chip.cpp", "synth-open/chip_voice.cpp"],
+    "sdkDrift": ["core/config/config.h", "core/synth/engines/ChiptuneSynthVoice.cpp", "core/synth/engines/ChiptuneSynthVoice.h", "synth-open/open_engine.h", "synth-open/plug/emu_plug.py", "synth-open/plug/plug_abi.h", "synth-open/plug/strum_ramp.h", "synth-open/plug/synth_plug.h"]
   },
   "private": {
     "repo": "ff-engines",
-    "tag": "engines-v1.2.0",
-    "commit": "3ec1380b9ffc9f4db990cfee72f4d4a6a5bf2e8e",
-    "override": {"engine": "PLK", "commit": "e2ce0b5fe5ae8e97a68652b8db5f90772fd7dbef", "version": "1.1.0", "wasm_sha256": "f4cfd3ce862016a04d67a956ba32261f5a75b93e003f5b8d0b550141efd4db62", "plg_sha256": "fcabdc0ac8b540f02b3c62b1bc6749a08d1486e899a7629d57411aa018500bc0"},
-    "engines": ["PHZ", "PLK"],
-    "files": ["synth-open/engine_phz.cpp", "synth-open/phz/phz.cpp", "synth-open/phz/phz.h", "synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp", "synth-open/pluck/pluck.h"]
+    "tag": "engines-v1.4.3",
+    "commit": "41955dbf3e2d1ef919da9dc564b7761546778b9f",
+    "override": null,
+    "engines": ["PHZ", "PLK", "ALCO"],
+    "files": ["synth-open/engine_phz.cpp", "synth-open/phz/phz.cpp", "synth-open/phz/phz.h", "synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp", "synth-open/pluck/pluck.h", "synth-open/engine_alco.cpp", "synth-open/alco/alco.cpp", "synth-open/alco/alco.h", "synth-open/alco/alco_chord.h", "synth-open/alco/alco_wave.h"]
   },
-  "sources": ["synth-open/open_synth.cpp", "synth-open/open_cold.cpp", "synth-open/open_patchio.cpp", "synth-open/ot/audio/governor.cpp", "synth-open/ot/audio/cpu_meter.cpp", "synth-open/engine_acd.cpp", "synth-open/ot/audio/engines/acd.cpp", "synth-open/engine_fat.cpp", "synth-open/ot/audio/engines/fat.cpp", "synth-open/engine_vap.cpp", "synth-open/ot/audio/engines/vap.cpp", "synth-open/engine_wtfm.cpp", "synth-open/ot/audio/engines/wtfm.cpp", "synth-open/engine_perc.cpp", "synth-open/ot/audio/engines/perc.cpp", "synth-open/engine_chip.cpp", "synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp", "synth-open/engine_fm4.cpp", "synth-open/ot-synths/fm4/fm4.cpp", "synth-open/engine_btype.cpp", "synth-open/ot-synths/btype/btype.cpp", "synth-open/engine_dtype.cpp", "synth-open/ot-synths/dtype/dtype.cpp", "synth-open/engine_cstype.cpp", "synth-open/ot-synths/cstype/cstype.cpp", "synth-open/engine_atype.cpp", "synth-open/ot-synths/atype/atype.cpp", "synth-open/engine_ttype.cpp", "synth-open/ot-synths/ttype/ttype.cpp", "synth-open/engine_eight.cpp", "synth-open/ot-synths/eight/eight.cpp", "synth-open/engine_hand.cpp", "synth-open/ot-synths/hand/hand.cpp", "synth-open/engine_arc.cpp", "synth-open/ot-synths/arc/arc.cpp", "core/synth/engines/ChiptuneSynthVoice.cpp", "synth-open/engine_phz.cpp", "synth-open/phz/phz.cpp", "synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp"]
+  "sources": ["synth-open/open_synth.cpp", "synth-open/open_cold.cpp", "synth-open/open_patchio.cpp", "synth-open/ot/audio/governor.cpp", "synth-open/ot/audio/cpu_meter.cpp", "synth-open/engine_acd.cpp", "synth-open/ot/audio/engines/acd.cpp", "synth-open/engine_fat.cpp", "synth-open/ot/audio/engines/fat.cpp", "synth-open/engine_vap.cpp", "synth-open/ot/audio/engines/vap.cpp", "synth-open/engine_wtfm.cpp", "synth-open/ot/audio/engines/wtfm.cpp", "synth-open/engine_perc.cpp", "synth-open/ot/audio/engines/perc.cpp", "synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp", "synth-open/engine_fm4.cpp", "synth-open/ot-synths/fm4/fm4.cpp", "synth-open/engine_btype.cpp", "synth-open/ot-synths/btype/btype.cpp", "synth-open/engine_dtype.cpp", "synth-open/ot-synths/dtype/dtype.cpp", "synth-open/engine_cstype.cpp", "synth-open/ot-synths/cstype/cstype.cpp", "synth-open/engine_atype.cpp", "synth-open/ot-synths/atype/atype.cpp", "synth-open/engine_ttype.cpp", "synth-open/ot-synths/ttype/ttype.cpp", "synth-open/engine_eight.cpp", "synth-open/ot-synths/eight/eight.cpp", "synth-open/engine_hand.cpp", "synth-open/ot-synths/hand/hand.cpp", "synth-open/engine_arc.cpp", "synth-open/ot-synths/arc/arc.cpp", "synth-open/engine_chip.cpp", "synth-open/chip_voice.cpp", "synth-open/engine_phz.cpp", "synth-open/phz/phz.cpp", "synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp", "synth-open/engine_alco.cpp", "synth-open/alco/alco.cpp"]
 }

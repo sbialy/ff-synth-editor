@@ -42,9 +42,12 @@ test("Amount 100%: every legal value of every discrete parameter of every engine
       for (let v = p.min; v <= p.max; v++) if (!hits.get(id)?.get(v)) missing.push(v)
       // up to 64 values every one must be hit (about 31 hits each in 2000 rolls, a miss would be a bug). A wider range (a 201 step
       // Fine tune) has about 10 hits per value, so a value missing by chance is normal: there both ends and 95% of the values.
-      const wide = p.max - p.min + 1 > 64
-      const ends = [p.min, p.max].filter((v) => missing.includes(v))
-      if (wide ? ends.length || missing.length > 0.05 * (p.max - p.min + 1) : missing.length) report.push(`${name} #${id} ${p.name} [${p.min}..${p.max}] never hit: ${missing.join(",")}`)
+      // A very wide one (ALCO's A/B File, 1025 values, about 2 hits each) misses e^(-N/range) of its values by chance (14%): there at most
+      // twice that, and the ends only where a miss by chance is unlikely (under 1%).
+      const range = p.max - p.min + 1, wide = range > 64
+      const byChance = Math.exp(-N / range)
+      const ends = byChance < 0.01 ? [p.min, p.max].filter((v) => missing.includes(v)) : []
+      if (wide ? ends.length || missing.length > Math.max(0.05, 2 * byChance) * range : missing.length) report.push(`${name} #${id} ${p.name} [${p.min}..${p.max}] never hit: ${missing.join(",")}`)
     })
   }
   expect(report).toEqual([])
@@ -76,7 +79,7 @@ test("Amount below 100%: a small-range discrete parameter changes in a single ro
     }
   }
   expect(report).toEqual([])
-}, 120_000)
+}, 400_000) // (19 engines, ALCO's 74 parameters: about 150 s under load)
 
 test("Amount below 100%: a stepped move stays within Amount of the range (rounded up at most one step) and inside the range", () => {
   for (const name of ENGINES) {
@@ -94,4 +97,4 @@ test("Amount below 100%: a stepped move stays within Amount of the range (rounde
       }
     }
   }
-})
+}, 60_000)

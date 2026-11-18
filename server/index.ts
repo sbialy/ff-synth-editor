@@ -7,13 +7,15 @@ import { basename, dirname, join, resolve } from "node:path"
 import { HostClient, HostError } from "./host"
 import { LiveSession, LIVE_COMMANDS } from "./live"
 import { build, math } from "../scripts/build"
-import { firmware, firmwareInfo } from "./firmware"
+import { assertReleasable, firmware, firmwareInfo } from "./firmware"
 import { ENGINES, EXPERIMENTAL_ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES } from "./engines"
 import { resolveTyped, nudgeText } from "./typed"
 import { readRatings, writeRating, RatingError } from "./ratings"
 import { defaultPatchPath, DEFAULTS_DIR } from "./defaults"
 
 const publicDir = join(import.meta.dir, "../public")
+/** the built-in presets of the engines that have them (ALCO), laid out like a card: <folder>/<ENGINE>/<name>.patch */
+export const builtinPresets = join(import.meta.dir, "../presets/Patches")
 
 /**
  * `release` is the published variant: Strict is on for good (the page has no toggle, render and live always run Strict) and only the engines of
@@ -69,6 +71,7 @@ export async function startServer(opts: ServerOptions = {}) {
   const metaCache = new Map<string, unknown>()
   const state = { dir: opts.dir ?? process.env.POLY_PATCH_DIR ?? "" }
   const release = opts.release ?? process.env.POLY_RELEASE === "1"
+  if (release) assertReleasable(firmware, "the release server (POLY_RELEASE=1)") // a pre-release firmware pin is never served as a release
   // extra Host header names the DNS rebinding guard accepts, opt in only: POLY_ALLOWED_HOSTS=name.example,other.example. Default none.
   const allowedHosts = (opts.allowedHosts ?? (process.env.POLY_ALLOWED_HOSTS ?? "").split(","))
     .map((h) => h.trim().replace(/:\d+$/, ""))
@@ -107,8 +110,8 @@ export async function startServer(opts: ServerOptions = {}) {
     }
   }
 
-  async function volumes(): Promise<{ name: string; path: string; hasPatches: boolean }[]> {
-    const out: { name: string; path: string; hasPatches: boolean }[] = []
+  async function volumes(): Promise<{ name: string; path: string; hasPatches: boolean; builtin?: boolean }[]> {
+    const out: { name: string; path: string; hasPatches: boolean; builtin?: boolean }[] = []
     try {
       for (const v of await readdir("/Volumes")) {
         const p = join("/Volumes", v, "Patches")
@@ -116,6 +119,10 @@ export async function startServer(opts: ServerOptions = {}) {
         out.push({ name: v, path: p, hasPatches: has })
       }
     } catch {}
+    // the built-in presets of ALCO (ours, presets/Patches/<ENGINE>/*.patch, scripts/make-presets.ts) are offered as one more folder, after the cards. It is listed in
+    // the Folder box but never picked on its own (builtin: true, the page only opens it when asked), so the page with no folder still shows the bundled defaults.
+    // The release server offers nothing.
+    if (!release && (await stat(builtinPresets).then((s) => s.isDirectory(), () => false))) out.push({ name: "Built-in presets", path: builtinPresets, hasPatches: true, builtin: true })
     return out
   }
 
@@ -293,6 +300,13 @@ export async function startServer(opts: ServerOptions = {}) {
         const mod = moduleRoute(url.pathname)
         if (mod) return mod
         if (url.pathname.startsWith("/defaults/")) return await defaultsFile(url.pathname)
+        if (url.pathname.startsWith("/waves/")) {   // the curated wave set (public/waves): flat files, the same URLs a static build serves
+          const name = (() => { try { return decodeURIComponent(url.pathname.slice("/waves/".length)) } catch { return "" } })()
+          if (!/^[\w.-]+$/.test(name) || name.startsWith(".")) throw new HttpError(404, "not found")
+          const wf = Bun.file(join(publicDir, "waves", name))
+          if (!(await wf.exists())) throw new HttpError(404, "not found")
+          return new Response(wf, { headers: { "cache-control": "no-store" } })
+        }
         const file = url.pathname === "/" ? "index.html" : url.pathname.slice(1)
         if (file.includes("..") || file.includes("/")) throw new HttpError(404, "not found")
         const f = Bun.file(join(publicDir, file))

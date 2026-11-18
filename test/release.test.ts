@@ -23,7 +23,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const wanted = FIRMWARE_ENGINES.filter((e) => !HIDDEN_ENGINES.includes(e) && (!["PHZ", "PLK"].includes(e) || havePrivate(e)))
+const wanted = FIRMWARE_ENGINES.filter((e) => !HIDDEN_ENGINES.includes(e) && (!["PHZ", "PLK", "ALCO"].includes(e) || havePrivate(e)))
 
 describe("release mode", () => {
   test("dev is the default, release only comes from the option or POLY_RELEASE=1", async () => {
@@ -44,29 +44,29 @@ describe("release mode", () => {
     expect(r).toContain('id="fwbadge"')
   })
 
-  test("closed engines are marked: exactly the private module engines of modules.lock.json (PHZ, PLK), in dev and release", async () => {
+  test("closed engines are marked: exactly the private module engines of modules.lock.json (PHZ, PLK, ALCO), in dev and release", async () => {
     const lock = JSON.parse(readFileSync(join(import.meta.dir, "../modules.lock.json"), "utf8"))
     const files = (set: string) => Object.keys(lock.sets[set].files).filter((f) => f.endsWith(".wasm"))
-    // the private engine set of the lock is the pluck and phz modules, the public one holds every other engine
+    // the private engine set of the lock is the alco, phz and pluck modules, the public one holds every other engine
     expect(lock.sets.engines.visibility).toBe("private")
-    expect(files("engines").sort()).toEqual(["phz.wasm", "pluck.wasm"])
+    expect(files("engines").sort()).toEqual(["alco.wasm", "phz.wasm", "pluck.wasm"])
     for (const s of ["engines-os", "effects-os"]) expect(files(s)).not.toContain("phz.wasm")
     for (const s of [dev, rel]) {
       const e = await (await fetch(s.url + "/api/engines")).json()
       const closed = e.engines.filter((x: any) => x.closed).map((x: any) => x.name).sort()
-      expect(closed).toEqual(["PHZ", "PLK"].filter((n) => havePrivate(n)))
-      for (const x of e.engines) expect(x.closed).toBe(["PHZ", "PLK"].includes(x.name))
+      expect(closed).toEqual(["ALCO", "PHZ", "PLK"].filter((n) => havePrivate(n)))
+      for (const x of e.engines) expect(x.closed).toBe(["PHZ", "PLK", "ALCO"].includes(x.name))
     }
   })
 
-  test("the engines of the firmware release image are listed (all 18 of tracker-ff 1.2.0, Hand-Type and Pluck included), nothing names an experimental ref", async () => {
+  test("the engines of the firmware release image are listed (all 19 of tracker-ff 1.4.0, Hand-Type, Pluck and ALCO included), nothing names an experimental ref", async () => {
     const e = await (await fetch(rel.url + "/api/engines")).json()
     expect(e.engines.map((x: any) => x.name).sort()).toEqual([...wanted].sort())
     expect(e.engines.every((x: any) => x.onTracker && !x.experimental)).toBe(true)
     expect(e.engines.some((x: any) => x.group === "experimental")).toBe(false)
     expect(JSON.stringify(e)).not.toMatch(/experimental|pluck@|0d65211/)
     expect(e.engines.map((x: any) => x.name)).toContain("HANDTYPE")
-    if (havePrivate("PLK", "PHZ")) expect(wanted.length).toBe(18)
+    if (havePrivate("PLK", "PHZ", "ALCO")) expect(wanted.length).toBe(19)
     const dv = await (await fetch(dev.url + "/api/engines")).json()
     expect(dv.engines.map((x: any) => x.name).sort()).toEqual([...wanted].sort()) // dev mode has no engine the release lacks
   })
@@ -104,8 +104,9 @@ describe("release mode", () => {
   })
 
   test("release always renders and streams as Strict, whatever the client says", async () => {
-    const m = await (await fetch(dev.url + "/api/meta/ACD")).json()
-    const req = { engine: "ACD", patch: m.init, note: 60, velocity: 100, seconds: 0.3, hold: 0.2, voices: 8 }
+    // FM4: its firmware cap is 4 (every engine outside the Synth play page in 1.4.0, built-in ones too)
+    const m = await (await fetch(dev.url + "/api/meta/FM4")).json()
+    const req = { engine: "FM4", patch: m.init, note: 60, velocity: 100, seconds: 0.3, hold: 0.2, voices: 8 }
     const a = Buffer.from(await (await post(rel, "/api/render", req)).arrayBuffer())
     const b = Buffer.from(await (await post(rel, "/api/render", { ...req, strict: false })).arrayBuffer())
     const c = Buffer.from(await (await post(dev, "/api/render", { ...req, strict: true })).arrayBuffer())
@@ -119,7 +120,7 @@ describe("release mode", () => {
       let max = 0
       ws.onmessage = (e) => { if (typeof e.data !== "string") max = Math.max(max, new DataView(e.data).getUint32(20, true)) }
       await new Promise<void>((res, rej) => { ws.onopen = () => res(); ws.onerror = () => rej(new Error("ws")) })
-      ws.send(JSON.stringify({ cmd: "live.open", engine: "ACD", patch: m.init, voices: 8, strict: false }))
+      ws.send(JSON.stringify({ cmd: "live.open", engine: "FM4", patch: m.init, voices: 8, strict: false }))
       await Bun.sleep(300)
       ws.send(JSON.stringify({ cmd: "live.voices", voices: 8, strict: false }))
       for (const n of [48, 50, 52, 53, 55, 57]) { ws.send(JSON.stringify({ cmd: "live.note", on: true, note: n, velocity: 100 })); await Bun.sleep(40) }

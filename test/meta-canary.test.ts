@@ -21,7 +21,7 @@ afterAll(() => host.close())
 
 test("the engines have the metadata the canary recorded (a change here changes what old recipes replay to)", async () => {
   const canary = JSON.parse(readFileSync(join(import.meta.dir, "fixtures/meta-canary.json"), "utf8"))
-  // the canary holds all eighteen engines, a build without the private runtime modules (PHZ, PLK) checks the rest
+  // the canary holds all nineteen engines, a build without the private runtime modules (PHZ, PLK, ALCO) checks the rest
   expect(Object.keys(canary).sort()).toEqual(ALL_SERVER_ENGINES.slice().sort())
   expect([...ENGINES].every((e) => e in canary)).toBe(true)
   for (const name of ENGINES) {

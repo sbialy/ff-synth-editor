@@ -7,7 +7,7 @@ import { firmware } from "../server/firmware"
 import { WasmHost, privateModules } from "../server/wasm-host"
 import { wasmStreamManual } from "../server/live"
 
-/** PHZ and PLK are private: they exist in this build only when their runtime modules are installed (scripts/build-wasm.ts runtime, scripts/modules.ts). */
+/** PHZ, PLK and ALCO are private: they exist in this build only when their runtime modules are installed (scripts/build-wasm.ts runtime, scripts/modules.ts). */
 export const privateEngines: string[] = privateModules().map((m) => m.name).filter((n) => firmware.private.engines.includes(n))
 export const havePrivate = (...names: string[]) => names.every((n) => privateEngines.includes(n))
 /** test() for what needs the private engines (skipped in a public build without them) */
@@ -16,7 +16,7 @@ export const testPrivate = (...names: string[]) => (havePrivate(...names) ? test
 export const factoryDir = process.env.POLY_FACTORY_DIR ?? ""
 export const haveFactory = factoryDir !== "" && existsSync(join(factoryDir, "ACD"))
 export const ENGINES = ["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP"] as const
-export const PARAM_COUNTS: Record<string, number> = { ACD: 29, FAT: 25, VAP: 60, WTFM: 63, PERC: 84, CHIP: 25 }
+export const PARAM_COUNTS: Record<string, number> = { ACD: 32, FAT: 25, VAP: 60, WTFM: 63, PERC: 84, CHIP: 25 }
 /** The OpenTracker 3.x module engines (opentracker-synths): name -> parameters, display name on the OpenTracker Synth page */
 /** the engines of the server list that this build has (PHZ and PLK only with their runtime modules) */
 import { ENGINES as ALL_SERVER_ENGINES } from "../server/engines"
@@ -26,8 +26,9 @@ export const available = (names: readonly string[]) => names.filter((e) => !firm
 /** the private engines of the firmware release image and of the experimental set that this build has, in list order */
 export const PHZ_ONLY: string[] = privateEngines.filter((e) => e === "PHZ")
 export const PLK_ONLY: string[] = privateEngines.filter((e) => e === "PLK")
+export const ALCO_ONLY: string[] = privateEngines.filter((e) => e === "ALCO")
 export const OT3_ENGINES = ["FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"] as const
-export const OT3_PARAM_COUNTS: Record<string, number> = { FM4: 43, JU6: 23, DTYPE: 35, CSTYPE: 67, ATYPE: 46, TTYPE: 73, "8TYPE": 56, HANDTYPE: 52, BTYPE: 27, ARCTYPE: 62 }
+export const OT3_PARAM_COUNTS: Record<string, number> = { FM4: 43, JU6: 27, DTYPE: 35, CSTYPE: 67, ATYPE: 46, TTYPE: 73, "8TYPE": 56, HANDTYPE: 52, BTYPE: 27, ARCTYPE: 62 }
 export const OT3_DISPLAY: Record<string, string> = { FM4: "FM4", JU6: "JU6", DTYPE: "D-Type", CSTYPE: "CS-Type", ATYPE: "A-Type", TTYPE: "T-Type", "8TYPE": "8-Type", HANDTYPE: "Hand-Type", BTYPE: "B-Type", ARCTYPE: "Arc-Type" }
 export const ALL_ENGINES = [...ENGINES, ...OT3_ENGINES]
 /** The experimental engine (in no tracker-ff release, vendored from the pluck ref): Pluck. Kept apart from ENGINES / ALL_ENGINES, which are the tag's. */

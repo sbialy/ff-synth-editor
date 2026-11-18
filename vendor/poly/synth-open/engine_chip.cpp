@@ -9,19 +9,32 @@
 // SynthVoice, at most 3 slots x kMaxVoicesPerInstrument voices), created once in slotReset (GUI context, never in the audio path). The
 // shim's framework owns note allocation, velocity and Volume as for the other engines, so each object plays one note.
 // Parameters are pushed into the voice every block (ChiptuneSynthVoice.h hooks, Volume excluded).
+//
+// As a plugin (CHIP moved out of the firmware image into chip.plg): the engine is the one that was built in, three things differ.
+// A plugin has no heap, so the 12 voice objects (kChipVoiceBytes each) sit in the plugin's bss and are built in place
+// (chipVoiceConstruct) instead of by make_unique. The state is one trivially constructible block (State) in the bss, so the .data
+// segment holds only the engine's vtable pointer and the tempo, not 4 KB of zeros. The stereo output block of the voice is the left
+// buffer twice (the voice renders channel 0 only, ChiptuneSynthVoice.cpp renderVoiceAudio), which saves the right buffer's 512 B.
 #include "open_engine.h"
 
 #include "PolySynth/MidiEvent.h"
 #include "PolySynth/config.h"
 #include "PolySynth/sdk/InstrumentVoice.h"
 #include "engines/ChiptuneSynthVoice.h"
+#include "chip_share.h"
 
 #include <algorithm>
 #include <cmath>
+#include <new>
 #include <optional>
 
 namespace polysynth::open
 {
+// chip_voice.cpp: render one block of the voice and mix it into L and R with the gain ramp, returns the peak of the voice
+float chipVoiceRenderMix(InstrumentVoice& voice, float* L, float* R, float g0, float gInc, ChipFilterShare* share);
+// chip_voice.cpp: the voice object chipVoiceConstruct built in this storage
+InstrumentVoice* chipVoiceAt(void* storage);
+
 namespace
 {
 using ot::audio::SynthNote;
@@ -96,7 +109,18 @@ const MacroDef kMacros[] = {
     { "Filter Cutoff", true, 2, { { kFilterCutoff, 1.0f }, { kFilterResonance, 0.35f } } },
 };
 
-constexpr int kMaxVoiceObjects = ot::audio::kSynthSlots * kMaxVoicesPerInstrument; // 3 slots x the shim's voices per instrument
+#ifdef CHIP_WORK_POOL
+// The plugin: 12 voice objects in the bss (3 slots x the SDK's 4 voices, hot state in SRAM) and 4 more in the host's work memory (SDRAM,
+// PLUG_EXT_SYNTH work_bytes), so a CHIP pair on the Synth play page (8 + 8 voices) finds an object for every voice record. The 13th to 16th object
+// are taken only after the first 12 are in use, a single part never reaches them. Without work memory the pool stays at 12
+constexpr int kBssObjects = ot::audio::kSynthSlots * kMaxVoicesPerInstrument;
+constexpr int kWorkObjects = 4;
+constexpr int kMaxVoiceObjects = kBssObjects + kWorkObjects;
+constexpr uint32_t kWorkBytes = kWorkObjects * kChipVoiceBytes;
+#else
+constexpr int kBssObjects = ot::audio::kSynthSlots * kMaxVoicesPerInstrument; // 3 slots x the shim's voices per instrument
+constexpr int kMaxVoiceObjects = kBssObjects;
+#endif
 constexpr float kBlockBpm = 120.0f;
 
 class ChipEngine final : public ot::audio::ISynthEngine
@@ -116,13 +140,14 @@ class ChipEngine final : public ot::audio::ISynthEngine
         {
             return;
         }
+        InstrumentVoice& voice = voiceOf(e);
         if (!n.reused)
         {
-            chipVoiceReset(*e->voice);
+            chipVoiceReset(voice);
         }
-        pushParams(*e->voice, p);
-        chipVoiceSetBend(*e->voice, v.bend);
-        e->voice->onMidiEvent(ctx, noteEvent(MidiEvent::Type::kNoteOn, n.note));
+        pushParams(voice, p);
+        chipVoiceSetBend(voice, v.bend);
+        voice.onMidiEvent(ctx, noteEvent(MidiEvent::Type::kNoteOn, n.note));
     }
 
     void noteOff(SynthVoice& v, const SynthParams&) override
@@ -130,8 +155,9 @@ class ChipEngine final : public ot::audio::ISynthEngine
         if (Entry* e = entryFor(&v, false))
         {
             // The shim owns polyphony: forget held notes so the voice releases instead of retriggering one
-            e->voice->clearPreviousNotes();
-            e->voice->onMidiEvent(ctx, noteEvent(MidiEvent::Type::kNoteOff, v.note));
+            InstrumentVoice& voice = voiceOf(e);
+            voice.clearPreviousNotes();
+            voice.onMidiEvent(ctx, noteEvent(MidiEvent::Type::kNoteOff, v.note));
         }
     }
 
@@ -142,42 +168,85 @@ class ChipEngine final : public ot::audio::ISynthEngine
         {
             return false;
         }
-        pushParams(*e->voice, p);
-        chipVoiceSetBend(*e->voice, v.bend);
-        AudioBufferStereoRef out{ AudioBufferRef(bufL), AudioBufferRef(bufR) };
-        e->voice->renderVoiceAudio(ctx, std::nullopt, out, {});
-        float peak = 0.0f;
-        float g = g0;
-        for (int i = 0; i < kAudioBufferSize; i++)
-        {
-            const float s = bufL[i];
-            peak = std::max(peak, std::fabs(s));
-            L[i] += s * g;
-            R[i] += s * g;
-            g += gInc;
-        }
+        InstrumentVoice& voice = voiceOf(e);
+        pushParams(voice, p);
+        chipVoiceSetBend(voice, v.bend);
+        // the voice renders and mixes in one pass (peak, L and R += sample x gain ramp, the loop this function had), the filter
+        // share lets the voices of a chord that move on the same envelope path read one voice's filter coefficients
+        const float peak = chipVoiceRenderMix(voice, L, R, g0, gInc, &st.share);
         v.level = std::min(peak, 1.0f);
-        return e->voice->isActive();
+        return voice.isActive();
     }
+
+#ifdef OPEN_HOST_TEST
+    void forgetKeys()
+    {
+        for (auto& e : st.pool)
+        {
+            e.key = nullptr;
+        }
+    }
+#endif
 
   private:
     struct Entry
     {
-        const SynthVoice* key = nullptr;
-        uint32_t stamp = 0;
-        std::unique_ptr<InstrumentVoice> voice;
+        const SynthVoice* key;
+        uint32_t stamp;   // the voice object is the one of the same index (voiceOf), no pointer: the 64 B pay for the filter share's key
+    };
+    // Everything that changes while the engine plays, zero at attach (the host zeroes the bss): no constructor, no initializer
+    struct State
+    {
+        Entry pool[kMaxVoiceObjects];
+        uint32_t stampCounter;
+        bool built;       // the objects of mem are constructed
+        bool workBuilt;   // the objects of work are constructed
+        alignas(8) unsigned char mem[kBssObjects][kChipVoiceBytes];
+#ifdef CHIP_WORK_POOL
+        unsigned char* work;   // the host's block (setWork), kWorkBytes
+#endif
+        ChipFilterShare share;   // 548 B, in the place of the old mono render buffer (the voice now mixes into L and R itself)
     };
 
     void createPool()
     {
-        if (!pool[0].voice)
+        if (!st.built)
         {
-            for (auto& e : pool)
+            for (int i = 0; i < kBssObjects; i++)
             {
-                e.voice = chipVoiceCreate();
+                chipVoiceConstruct(st.mem[i]);
             }
+            st.built = true;
+        }
+#ifdef CHIP_WORK_POOL
+        // the objects of the work memory (given before the first audio call, after init): built once, the host zeroes the block at every attach
+        if (st.work && !st.workBuilt)
+        {
+            for (int i = 0; i < kWorkObjects; i++)
+            {
+                chipVoiceConstruct(st.work + i * kChipVoiceBytes);
+            }
+            st.workBuilt = true;
+        }
+#endif
+    }
+#ifdef CHIP_WORK_POOL
+  public:
+    void setWork(void* w, uint32_t bytes)
+    {
+        st.work = (w && bytes >= kWorkBytes) ? static_cast<unsigned char*>(w) : nullptr;
+        for (int i = kBssObjects; i < kMaxVoiceObjects; i++)   // a new block (attach): the old objects are gone
+        {
+            st.pool[i] = Entry{};
+        }
+        st.workBuilt = false;
+        if (st.work && st.built)
+        {
+            createPool();
         }
     }
+  private:
+#endif
     // The entry of a shim voice record. At most 3 slots x kMaxVoicesPerInstrument voices are alive on the firmware, so a record always finds
     // its entry or a free one. After instruments were rebuilt (host tests) the oldest entry is reused.
     Entry* entryFor(const SynthVoice* key, bool allocate)
@@ -185,8 +254,12 @@ class ChipEngine final : public ot::audio::ISynthEngine
         Entry* freeEntry = nullptr;
         Entry* idle = nullptr;
         Entry* oldest = nullptr;
-        for (auto& e : pool)
+        for (auto& e : st.pool)
         {
+            if (!hasObject(&e))
+            {
+                continue;   // an object of the work memory the host did not give
+            }
             if (e.key == key)
             {
                 return &e;
@@ -195,7 +268,7 @@ class ChipEngine final : public ot::audio::ISynthEngine
             {
                 freeEntry = freeEntry ? freeEntry : &e;
             }
-            else if (!idle && e.voice && !e.voice->isActive())
+            else if (!idle && !voiceOf(&e).isActive())
             {
                 idle = &e;
             }
@@ -209,13 +282,34 @@ class ChipEngine final : public ot::audio::ISynthEngine
             return nullptr;
         }
         Entry* pick = freeEntry ? freeEntry : (idle ? idle : oldest);
-        if (!pick || !pick->voice)
+        if (!pick || !hasObject(pick))
         {
             return nullptr;
         }
         pick->key = key;
-        pick->stamp = ++stampCounter;
+        pick->stamp = ++st.stampCounter;
         return pick;
+    }
+    // the voice object of an entry: index i of the pool is mem[i], the ones past the bss are the work memory's
+    static bool hasObject(const Entry* e)
+    {
+        const int i = static_cast<int>(e - st.pool);
+#ifdef CHIP_WORK_POOL
+        return i < kBssObjects ? st.built : st.workBuilt;
+#else
+        return st.built && i < kBssObjects;
+#endif
+    }
+    static InstrumentVoice& voiceOf(const Entry* e)
+    {
+        const int i = static_cast<int>(e - st.pool);
+#ifdef CHIP_WORK_POOL
+        if (i >= kBssObjects)
+        {
+            return *chipVoiceAt(st.work + (i - kBssObjects) * kChipVoiceBytes);
+        }
+#endif
+        return *chipVoiceAt(st.mem[i]);
     }
     static void pushParams(InstrumentVoice& voice, const SynthParams& p)
     {
@@ -234,18 +328,31 @@ class ChipEngine final : public ot::audio::ISynthEngine
         return e;
     }
 
-    Entry pool[kMaxVoiceObjects];
-    uint32_t stampCounter = 0;
+    static State st;
     InstrumentVoice::InstrumentVoiceContext ctx{ kBlockBpm };
-    float bufL[kAudioBufferSize] = {};
-    float bufR[kAudioBufferSize] = {};
 };
 
+ChipEngine::State ChipEngine::st;
 ChipEngine gChip;
 
 ot::audio::ISynthEngine* chipEngine() { return &gChip; }
 
 } // namespace
+
+#ifdef CHIP_WORK_POOL
+uint32_t chipWorkBytes() { return kWorkBytes; }
+void chipSetWork(void* work, uint32_t bytes) { gChip.setWork(work, bytes); }
+#endif
+
+#ifdef OPEN_HOST_TEST
+// Host smoke test only (never defined in the plugin build). The entries are keyed by the address of a shim voice record. A host test that
+// builds a synth after another one can get the address of an older record back from the heap, and the oldest entry (the older record's) is
+// then evicted under a live voice. The firmware has at most kMaxVoiceObjects live records and never sees this.
+void chipTestForgetVoices()
+{
+    gChip.forgetKeys();
+}
+#endif
 
 const EngineDef kChipDef = {
     "CHIP",

@@ -1,21 +1,26 @@
 poly-editor overlay on the tracker-ff firmware sources (scripts/vendor.sh applies it with patch -p1 to vendor/poly, after the byte for byte copy).
 It keeps only what the editor really does beyond the firmware, and nothing the firmware already has (ids, stored numbers, engine tables, the
-.patch codec are all the firmware's own at the tag: test/sync.test.ts checks that). Three things, each marked "poly-editor overlay" in the code:
+.patch codec are all the firmware's own at the pin: test/sync.test.ts checks that). Three things, each marked "poly-editor overlay" in the code:
   1. open_engine.h, engine_atype.cpp, open_synth.cpp: a held-note registry (SynthParams::held) and Poly 1 note priority (A-Type Priority
-     Last / Low / High, A-Type Keyboard Duo). The firmware never fills SynthParams::held, so on the Tracker these two do nothing.
-  2. open_engine.h, open_synth.cpp: kEditorMaxVoices 8 voice records per instrument (the firmware has kMaxVoicesPerInstrument 4 and
-     EngineDef::maxVoices 4, 1 for PERC and T-Type). EngineDef::maxVoices is left as the firmware says so the host can offer Strict mode.
+     Last / Low / High, A-Type Keyboard Duo). The firmware never fills SynthParams::held, so on the Tracker these two do nothing. Since 1.4.0
+     the registry is filled in noteOn before the firmware's note-on admission, and a released winner hands the voice to noteOnNow.
+  2. open_engine.h: open::kEditorMaxVoices, the voice records the editor offers. Up to 1.3 it lifted the firmware's 4 to 8, since 1.4.0 the
+     firmware has 8 records itself (kMaxVoicesPerInstrument) and it is only that name. EngineDef::maxVoices is left as the firmware says so
+     the host can offer Strict mode.
   3. open_load.h, open_synth.cpp: open::voicesHeld() for the stream frame header (keys down) and open::setHeldNotes(), which Strict mode
      (match my Tracker) uses to switch the held-note registry off, so A-Type then behaves as the firmware's.
+The CHIP voice storage of a 64 bit host needs no hunk since 1.4.0: core/synth/engines/ChiptuneSynthVoice.h of the firmware sizes it for
+non-ARM builds (kChipVoiceBytes 1024).
 No hunk touches the .patch codec (open_patchio.cpp): the editor saves and loads through the firmware's own code. The ids an older editor
 build wrote (CHIP 0x10, D-Type 0x82) are mapped in host/poly_host.cpp before the codec sees them.
 diff -ruN a/synth-open/engine_atype.cpp b/synth-open/engine_atype.cpp
 --- a/synth-open/engine_atype.cpp
 +++ b/synth-open/engine_atype.cpp
-@@ -122,6 +122,9 @@
+@@ -122,6 +122,10 @@
      kMaxVoicesPerInstrument,
      &ot::audio::atype::engine,
      false,
++    false,   // poly-editor overlay: monoOut as the firmware's default (A-Type writes both sides), so the fields below can follow
 +    nullptr, // poly-editor overlay: no plugin instance (EngineDef::inst), so the two fields below can follow
 +    kFlagNotePriority, // poly-editor overlay: held notes decide which note sounds at Poly 1 (Priority parameter), see open_synth.cpp
 +    ot::audio::atype::kPriority,
@@ -25,35 +30,34 @@ diff -ruN a/synth-open/engine_atype.cpp b/synth-open/engine_atype.cpp
 diff -ruN a/synth-open/open_engine.h b/synth-open/open_engine.h
 --- a/synth-open/open_engine.h
 +++ b/synth-open/open_engine.h
-@@ -92,6 +92,9 @@
- // A slot's engine caps it lower with EngineDef::maxVoices (PERC and TTYPE: 1). The shared pool (open_load.h)
- // still limits what sounds at once.
- constexpr int kMaxVoicesPerInstrument = 4;
-+// poly-editor overlay: voice records per instrument in the editor, a computer-only preview above the firmware's kMaxVoicesPerInstrument.
-+// EngineDef::maxVoices stays what the firmware says (open_synth.cpp only applies it to one voice engines, the host to Strict mode).
-+constexpr int kEditorMaxVoices = 8;
+@@ -93,6 +93,9 @@
+ // A slot's engine caps it lower with EngineDef::maxVoices (PERC and TTYPE: 1). The shared pool (open_load.h) still limits
+ // what sounds at once.
+ constexpr int kMaxVoicesPerInstrument = 8;
++// poly-editor overlay: voice records per instrument in the editor. Up to 1.3 a computer-only preview above the firmware's 4, since 1.4.0 the
++// firmware's own 8. EngineDef::maxVoices stays what the firmware says (the host applies it in Strict mode).
++constexpr int kEditorMaxVoices = kMaxVoicesPerInstrument;
  
  struct EngineDef
  {
-@@ -109,8 +112,13 @@
-     bool slotFx;            // the engine has a slot effect (ISynthEngine::slotPost): the shim renders its voices
-                             // into a private bus, runs the effect on it and adds the result to the mix
+@@ -114,7 +117,12 @@
+                             // an old module must keep working), and so is any engine that writes R (PERC pan, FAT pairs, JU6 chorus). Placed after slotFx: it takes a byte of the padding there, so sizeof(EngineDef) does not grow
+                             // (the plugin definitions are an array of them in the SDRAM)
      ot::audio::ISynthEngine* inst = nullptr;   // a plugin engine (plug_synth.cpp: the PLUG_EXT_SYNTH adapter), else engine()
 +    uint8_t flags = 0;      // poly-editor overlay: kFlagNotePriority (OpenTracker's SynthDescriptor::flags bit), only A-Type sets it
 +    int8_t priorityParam = -1; // poly-editor overlay: with kFlagNotePriority, the parameter that picks Last / Low / High
  };
- 
++
 +// poly-editor overlay: the same bit as OpenTracker's mod::kSynthFlagNotePriority
 +constexpr uint8_t kFlagNotePriority = 1u << 1;
-+
+ 
  // The engine of a definition. nullptr for a missing engine's placeholder (missingDef): the part stays silent.
  inline ot::audio::ISynthEngine* engineOf(const EngineDef* d)
- {
 diff -ruN a/synth-open/open_load.h b/synth-open/open_load.h
 --- a/synth-open/open_load.h
 +++ b/synth-open/open_load.h
-@@ -146,6 +146,8 @@
- int voiceBudget();
+@@ -308,6 +308,8 @@
+ inline int partVoiceLimit() { return voiceBudget() > kDefaultVoiceBudget ? kPageVoicesPerPart : kDefaultVoiceBudget; }
  int voiceCap();       // budget lowered by the governor
  int voicesSounding(); // synth voices counted by the pool (stolen ones excluded)
 +int voicesHeld();     // poly-editor overlay: of those, the ones whose key is still down
@@ -64,62 +68,25 @@ diff -ruN a/synth-open/open_load.h b/synth-open/open_load.h
 diff -ruN a/synth-open/open_synth.cpp b/synth-open/open_synth.cpp
 --- a/synth-open/open_synth.cpp
 +++ b/synth-open/open_synth.cpp
-@@ -50,13 +50,15 @@
- {
- using open::EngineDef;
- using open::kMaxParams;
--using open::kMaxVoicesPerInstrument;
-+using open::kEditorMaxVoices;
- using open::kVelocityMacro;
- using open::OpenPatch;
- 
+@@ -68,6 +68,8 @@
  namespace
  {
  
 +// poly-editor overlay: the held-note registry is editor only, switched off by Strict mode (open::setHeldNotes)
 +bool gHeldNotes = true;
  // Pitch bend range in semitones for full deflection (+-8192). The tracker's Micro-tune FX (-99..+99
- // cents) sends the full 14 bit range, so 1 semitone makes the FX read in cents. Own choice.
- constexpr float kBendRange = 1.0f;
-@@ -222,7 +224,7 @@
-     int getVoiceCount() const override { return voiceCount; }
-     void setVoiceCount(int count) override
-     {
--        voiceCount = std::clamp(count, 0, kMaxVoicesPerInstrument);
-+        voiceCount = std::clamp(count, 0, kEditorMaxVoices);
-         if (voiceCount == 0)
-         {
-             cutAll();
-@@ -411,6 +413,8 @@
- 
-     void cutAll()
-     {
+ // cents) sends the full 14 bit range, so 1 semitone makes the FX read in cents. Own choice. The Synth play page sets a live
+ // range per part (open::partBendRange) while it is open and puts this one back when it closes.
+@@ -709,6 +711,8 @@
+         host.dropPending(*this);
+         tapeMode = tapefx::kOff;
+         tapeReq = TapeRequest{};
 +        nHeld = 0;
 +        params.held = ot::audio::SynthHeld{};
          for (auto& v : voices)
          {
              v.on = false;
-@@ -508,7 +512,9 @@
-     Voice* pickVoice(bool& reused)
-     {
-         reused = false;
--        const int n = std::clamp(voiceCount, 1, def ? def->maxVoices : 1);
-+        // poly-editor overlay: the editor's polyphony setting is the cap (up to 8 records), except for a one voice engine (EngineDef::maxVoices 1:
-+        // the PERC and T-Type kits live in the slot scratch). Strict mode keeps the setting at the firmware's EngineDef::maxVoices in the host.
-+        const int n = std::clamp(voiceCount, 1, def && def->maxVoices <= 1 ? 1 : kEditorMaxVoices);
-         Voice* mine = nullptr;
-         if (n == 1)
-         {
-@@ -536,7 +542,7 @@
-                 return mine;
-             }
-             Voice* victim = host.victim();
--            if (victim && (victim < voices || victim >= voices + kMaxVoicesPerInstrument))
-+            if (victim && (victim < voices || victim >= voices + kEditorMaxVoices))
-             {
-                 victim->v.fading = true;
-             }
-@@ -559,6 +565,80 @@
+@@ -986,6 +990,80 @@
              }
          }
          return best;
@@ -199,11 +166,12 @@ diff -ruN a/synth-open/open_synth.cpp b/synth-open/open_synth.cpp
 +        return w;
      }
  
-     void noteOn(uint8_t note, uint8_t velocity)
-@@ -572,6 +652,21 @@
-             modNoteOnAll();
+     // Learns this part's costs from a timed voice render (live only): the first render of a note carries the burst of most
+@@ -1016,6 +1094,17 @@
+         {
+             return;
          }
-         refreshParams();
++        // poly-editor overlay: the held-note registry, and at Poly 1 with note priority a key that does not win is held silently
 +        heldAdd(note, velocity);
 +        heldPublish();
 +        if (priorityMode())
@@ -211,36 +179,32 @@ diff -ruN a/synth-open/open_synth.cpp b/synth-open/open_synth.cpp
 +            const int w = heldWinner();
 +            if (w >= 0 && heldNote[w] != note)
 +            {
-+                return; // held silently
++                return;
 +            }
 +        }
-+        startVoice(note, velocity);
-+    }
-+
-+    void startVoice(uint8_t note, uint8_t velocity)
-+    {
-         bool reused;
-         Voice* v = pickVoice(reused);
-         if (!v)
-@@ -607,6 +702,17 @@
-         if (!engine)
+         if (!host.admit(*this, note, velocity, chord, id))
          {
+             return; // queued: starts at the start of the next block
+@@ -1118,6 +1207,18 @@
              return;
-+        }
+         }
+         host.pendingOff(*this, note, id);
++        // poly-editor overlay: the held-note registry, and at Poly 1 with note priority the key still held that wins takes the voice back
 +        heldRemove(note);
 +        heldPublish();
 +        if (priorityMode() && nHeld > 0 && voices[0].on && voices[0].v.gate && voices[0].v.note == note)
 +        {
-+            const int w = heldWinner(); // back to the winner of the notes still held
++            const int w = heldWinner();
 +            if (w >= 0)
 +            {
-+                startVoice(heldNote[w], heldVel[w]);
++                noteOnNow(heldNote[w], heldVel[w], -1, 0);
 +                return;
 +            }
-         }
++        }
          for (auto& v : voices)
          {
-@@ -621,6 +727,11 @@
+             if (v.on && v.v.gate && v.v.note == note && (id == 0 || v.id == id))
+@@ -1131,6 +1232,11 @@
  
      void releaseAll()
      {
@@ -252,20 +216,19 @@ diff -ruN a/synth-open/open_synth.cpp b/synth-open/open_synth.cpp
          if (!engine)
          {
              return;
-@@ -656,7 +767,11 @@
-     float modOut[open::kModSlots] = {};
-     uint8_t modSerial = 0;
-     float bend = 0.0f; // pitch bend in semitones, applied to every voice (SynthVoice::bend)
--    Voice voices[kMaxVoicesPerInstrument];
+@@ -1206,6 +1312,11 @@
+     };
+     std::unique_ptr<VoiceBank> voiceBank{ new VoiceBank };
+     Voice (&voices)[kMaxVoicesPerInstrument] = voiceBank->v;
++    // poly-editor overlay: the held-note registry (SynthParams::held, note priority)
 +    static constexpr int kMaxHeld = 16;
 +    uint8_t heldNote[kMaxHeld] = {};
 +    uint8_t heldVel[kMaxHeld] = {};
 +    int nHeld = 0;
-+    Voice voices[kEditorMaxVoices];
  };
- 
- // ------------------------------------------------------------------- synth
-@@ -691,6 +806,21 @@
+ #if defined(__arm__)
+ // The object must stay at or over 1 KB: below it operator new takes it from the SRAM heap and the whole instrument moves there
+@@ -1245,6 +1356,21 @@
          }
          return n;
      }
@@ -287,7 +250,7 @@ diff -ruN a/synth-open/open_synth.cpp b/synth-open/open_synth.cpp
      Voice* victim() override
      {
          Voice* best = nullptr;
-@@ -992,6 +1122,8 @@
+@@ -2047,6 +2173,8 @@
  int open::voiceBudget() { return gActive ? gActive->governor.budget() : 0; }
  int open::voiceCap() { return gActive ? gActive->governor.cap() : 0; }
  int open::voicesSounding() { return gActive ? gActive->sounding() : 0; }

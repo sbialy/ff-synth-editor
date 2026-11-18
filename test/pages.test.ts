@@ -126,6 +126,46 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     console.log(`static site: PHZ live note rms ${rms.toFixed(4)}`)
   }, 30_000)
 
+  test.skipIf(!modulesDir)("ALCO's A File and B File list the bundled waves (Sine first, no number), the host plays the bundled file, and the worklet's host has the set too", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ALCO"]').click(), true`)
+    await until(`document.querySelector('#engines button[data-engine="ALCO"]').classList.contains('on') && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO selected")
+    const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
+    for (const n of ["A File", "B File"]) {
+      expect(await evaluate(`${row(n)}.querySelector('select').options.length`)).toBe(144)
+      expect(await evaluate(`${row(n)}.querySelector('select').selectedOptions[0].textContent`)).toBe("Sine")
+      expect(await evaluate(`${row(n)}.querySelector('select').disabled`)).toBe(false)
+    }
+    // the page's own host (static-api.js, main thread): the file at the index is heard, the sine is not the file
+    const rms = async (fileValue: number) => evaluate(`(async () => {
+      const api = await import("./static-api.js")
+      const meta = await (await api.staticFetch("/api/meta/ALCO")).json()
+      const values = meta.init.values.slice(); values[0] = 10; values[1] = 1; values[6] = 0; values[7] = 0; values[71] = ${fileValue}
+      const r = await api.staticFetch("/api/render", { method: "POST", body: JSON.stringify({ engine: "ALCO", patch: { ...meta.init, values }, note: 57, seconds: 0.4, hold: 0.3 }) })
+      return Number(r.headers.get("x-render-rms"))
+    })()`) as Promise<number>
+    const sine = await rms(0), file = await rms(5)
+    expect(sine).toBeGreaterThan(0.01)
+    expect(file).toBeGreaterThan(0.01)
+    expect(Math.abs(file - sine)).toBeGreaterThan(0.001) // another sound: the wave is in the host
+    // live, in the worklet: pick the fifth wave in the page and play a key (the set reached the worklet's host with host-init, else the engine plays the sine)
+    await evaluate(`(() => { const sel = (n, v) => { const s = [...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === n).querySelector('select'); s.value = v; s.dispatchEvent(new Event('change', { bubbles: true })) }; sel('A Wave', '10'); sel('A File', '5') })()`)
+    await until(`${row("A File")}.querySelector('select').selectedOptions[0].textContent === 'AKWF_0451'`, "the fifth wave")
+    if (!(await evaluate("document.getElementById('livebtn').textContent")).endsWith("on")) await evaluate("document.getElementById('livebtn').click(), true")
+    await until("document.getElementById('livebtn').textContent === 'Live audio: on' && window.__inserts.heard", "live audio on")
+    await sleep(500)
+    await key(true)
+    const live = await loudest(1500)
+    await key(false)
+    expect(live).toBeGreaterThan(0.002)
+    expect(await status()).not.toMatch(/fail|error/i)
+    // every request the page made for the set stayed under the project path
+    expect(served.some((u) => u === `/${SITE}/waves/MANIFEST.txt`)).toBe(true)
+    expect(served.some((u) => u.startsWith("/waves/"))).toBe(false)
+    // back to a clean ACD (the picks above are unsaved edits, the next test opens a file)
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD selected again")
+  }, 60_000)
+
   test("a .patch file opens from the disk (switching the engine) and saves as a download, byte for byte", async () => {
     const file = join(root, "public/defaults/FAT", readdirFirst("FAT"))
     await openFile(file)

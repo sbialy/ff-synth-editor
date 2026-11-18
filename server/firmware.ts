@@ -5,8 +5,10 @@ import { join } from "node:path"
 
 export type Firmware = {
   name: string
-  /** release tag, e.g. tracker-ff-v1.1.0 */
+  /** release tag, e.g. tracker-ff-v1.1.0, or for a pre-release the pin rc:<commit>@<branch> (scripts/firmware-pin) */
   tag: string
+  /** set for a pre-release pin only: the firmware commit and the branch it is on. Release and publish paths refuse it (assertReleasable) */
+  rc: { commit: string; branch: string } | null
   /** e.g. 1.1.0 */
   version: string
   commit: string
@@ -21,6 +23,9 @@ export type Firmware = {
   releaseEngines: string[]
   /** in the firmware tree and the editor, not in the release image */
   notInRelease: string[]
+  /** plugin engines the firmware's engine_list.h does not list (ALCO in 1.4.0): the device adds them at run time with the numbers of their .plg,
+   * the editor's wasm host with these (their engines/engines.json row) */
+  unlisted: { name: string; id: string; stored: number; patchEngine: number; typeId: number }[]
   /** the engines built into the firmware image (engines.mk SYNTH_ENGINES_ALL, the stock six); the rest of `engines` are card plugins */
   builtinEngines: string[]
   /**
@@ -34,6 +39,8 @@ export type Firmware = {
     engines: string[]
     /** relative to vendor/poly */
     files: string[]
+    /** SDK files of the module repository (sdk/files/) that differ from the firmware's: the editor compiles against the firmware's */
+    sdkDrift?: string[]
   }
   /**
    * The closed source engines: the clean-room PHZ and PLK, our own code. They run as runtime modules built from a release tag of their own repository
@@ -52,6 +59,18 @@ export type Firmware = {
   }
   /** the sources the host compiles, relative to vendor/poly */
   sources: string[]
+}
+
+/**
+ * A pre-release pin (vendor/FIRMWARE.json "rc") is for local work only. Every release or publish path (the release server, the static site build)
+ * calls this first: it throws for an rc pin unless POLY_ALLOW_RC=1 is set (a local check that never publishes, the workflows never set it) or
+ * the caller is bun test.
+ */
+export function assertReleasable(fw: { rc?: unknown; label: string; tag: string } = firmware, what = "a release build") {
+  // bun test (NODE_ENV test) exercises release mode in process: allowed there unless POLY_ALLOW_RC=0 (test/sync.test.ts checks the refusal)
+  const allowed = process.env.POLY_ALLOW_RC === "1" || (process.env.NODE_ENV === "test" && process.env.POLY_ALLOW_RC !== "0")
+  if (fw.rc && !allowed)
+    throw new Error(`${what} needs a tracker-ff release tag, the pin is the pre-release ${fw.tag} (${fw.label}): set the tag in scripts/firmware-pin and run scripts/vendor.sh (POLY_ALLOW_RC=1 only for a local check)`)
 }
 
 export const firmwareFile = join(import.meta.dir, "../vendor/FIRMWARE.json")

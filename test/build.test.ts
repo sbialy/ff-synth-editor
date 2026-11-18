@@ -18,12 +18,12 @@ test("a second build is incremental (nothing recompiled)", async () => {
   expect((await build()).rebuilt).toBe(0)
 }, 300_000)
 
-test("the native host is built without the private source: no PHZ or PLK file in its sources, and none of their code in the binary", async () => {
+test("the native host is built without the private source: no PHZ, PLK or ALCO file in its sources, and none of their code in the binary", async () => {
   const { privateEngines } = await import("../scripts/build")
-  expect(privateEngines).toEqual(["PHZ", "PLK"])
+  expect(privateEngines).toEqual(["PHZ", "PLK", "ALCO"])
   const p = Bun.spawn([hostBinary, "meta", "PHZ"], { stdout: "pipe" })
   const out = JSON.parse(await new Response(p.stdout).text())
   expect(out.ok).toBe(false)
   const objs = (await Array.fromAsync(new Bun.Glob("**/*.o").scan({ cwd: join(hostBinary, "../obj") }))).join(" ")
-  expect(objs).not.toMatch(/phz|pluck/)
+  expect(objs).not.toMatch(/phz|pluck|alco/)
 })

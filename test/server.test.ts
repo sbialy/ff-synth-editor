@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, copyFileSync, existsSync, rmSync } from "node:f
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startServer } from "../server/index"
-import { PHZ_ONLY, PLK_ONLY, available, havePrivate, parseWav, testPrivate } from "./helpers"
+import { firmware } from "../server/firmware"
+import { ALCO_ONLY, PHZ_ONLY, PLK_ONLY, available, havePrivate, parseWav, testPrivate } from "./helpers"
 
 let srv: Awaited<ReturnType<typeof startServer>>
 let dir: string
@@ -29,8 +30,8 @@ test("serves the page and the script", async () => {
 
 test("lists engines and metadata", async () => {
   const e = await (await fetch(srv.url + "/api/engines")).json()
-  // tracker-ff 1.2.0: all 18 engines of the release image, Hand-Type and Pluck included
-  expect(e.engines.map((x: any) => x.name)).toEqual(available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"]))
+  // tracker-ff 1.4.0: all 19 engines of the release image, Hand-Type, Pluck and ALCO included
+  expect(e.engines.map((x: any) => x.name)).toEqual(available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"]))
   const m = await (await fetch(srv.url + "/api/meta/VAP")).json()
   expect(m.params.length).toBe(60)
   expect((await fetch(srv.url + "/api/meta/NOPE")).status).toBe(400)
@@ -89,26 +90,28 @@ test("renders a note to a WAV over HTTP", async () => {
   expect(wav.samples.every(Number.isFinite)).toBe(true)
 })
 
-test("/api/engines: every engine is on the Tracker (tracker-ff 1.2.0), Pluck in its own group, nothing experimental, groups, no flash figures", async () => {
+test("/api/engines: every engine is on the Tracker (tracker-ff 1.4.0), Pluck and ALCO in their own groups, nothing experimental, groups, no flash figures", async () => {
   const e = await (await fetch(srv.url + "/api/engines")).json()
   expect(e.freeFlash).toBeUndefined()
   for (const x of e.engines) expect(x.budget).toBeUndefined()
   expect(e.engines.filter((x: any) => x.onTracker).map((x: any) => x.name)).toEqual(
-    available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])) // the release image: all 18
+    available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])) // the release image: all 19
   expect(e.engines.find((x: any) => x.name === "HANDTYPE")).toMatchObject({ display: "Hand-Type", group: "ot3", onTracker: true })
   if (havePrivate("PLK")) expect(e.engines.find((x: any) => x.name === "PLK")).toMatchObject({ display: "Pluck", group: "plk", onTracker: true, experimental: false, stored: 18, engineId: 0x8a, params: 11 })
+  if (havePrivate("ALCO")) expect(e.engines.find((x: any) => x.name === "ALCO")).toMatchObject({ group: "alco", onTracker: true, experimental: false, closed: true, stored: 22, engineId: 0x8e, params: 74, maxVoices: 4 })
   expect(e.engines.filter((x: any) => x.experimental).map((x: any) => x.name)).toEqual([])
   expect(e.engines.filter((x: any) => x.group === "plk").map((x: any) => x.name)).toEqual(PLK_ONLY)
   expect(e.engines.filter((x: any) => x.group === "phz").map((x: any) => x.name)).toEqual(PHZ_ONLY)
+  expect(e.engines.filter((x: any) => x.group === "alco").map((x: any) => x.name)).toEqual(ALCO_ONLY)
   expect(e.engines.filter((x: any) => x.group === "polyend").map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
   expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP"])
-  expect(e.firmware).toMatchObject({ tag: "tracker-ff-v1.2.0", version: "1.2.0", matches: "matches tracker-ff 1.2.0", notInRelease: [] })
+  expect(e.firmware).toMatchObject({ tag: firmware.tag, version: "1.4.0", matches: `matches ${firmware.label}`, notInRelease: [] })
   expect(e.firmware.experimental).toBeUndefined()
   expect(e.firmware.engines).toContain("PLK") // a release engine of the tag
   expect(e.firmware.releaseEngines).toEqual(e.firmware.engines)
 })
 
-test("Hand-Type (a release engine since tracker-ff 1.2.0): meta, save, load and render work", async () => {
+test("Hand-Type (a release engine since tracker-ff 1.2.0, still in 1.4.0): meta, save, load and render work", async () => {
   const m = await (await fetch(srv.url + "/api/meta/HANDTYPE")).json()
   expect(m.params.length).toBe(52)
   const saved = await post("/api/save", { dir, name: "Hand Keep", patch: m.init })

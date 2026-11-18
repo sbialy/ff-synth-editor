@@ -9,6 +9,7 @@ import { startServer } from "../server/index"
 import { firmware } from "../server/firmware"
 import { ensureBuilt, testPrivate } from "./helpers"
 import { formatSeed, fnv1a64 } from "../public/seed.js"
+import { isWaveParam } from "../public/waves.js"
 
 const sc = (n: number | string) => formatSeed(BigInt(n), 2) // the seed code the page shows for a plain number seed
 
@@ -420,7 +421,8 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await sleep(300)
 
     await evaluate(`(() => { const p = document.getElementById('poly'); p.value = '8'; p.dispatchEvent(new Event('change', { bubbles: true })) })()`)
-    expect(await evaluate(`document.getElementById('poly').selectedOptions[0].textContent`)).toContain("editor only")
+    // (ACD: a built-in engine, 4 voices on the Tracker's Instrument Parameters page in tracker-ff 1.4.0, so 8 is an editor-only preview)
+    expect(await evaluate(`document.getElementById('poly').selectedOptions[0].textContent`)).toBe("8 (editor only)")
     for (let n = 0; n < 8; n++) await evaluate(`window.__midi.send(0x90, ${48 + n}, 100)`)
     await until(`document.getElementById('voices').textContent === 'sounding 8, 8 held'`, "8 voices")
     await evaluate(`window.__midi.send(0x90, 72, 100)`)
@@ -602,7 +604,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`if (window.__realFetch) { window.fetch = window.__realFetch; delete window.__realFetch }`)
     }
   })
-  testPrivate("PHZ", "PLK")("release mode page: no Strict box, the 18 firmware engines, nothing about editor-only extras, a file of another engine is refused politely", async () => {
+  testPrivate("PHZ", "PLK")("release mode page: no Strict box, the 19 firmware engines, nothing about editor-only extras, a file of another engine is refused politely", async () => {
     const { copyFileSync, mkdirSync } = await import("node:fs")
     const relDir = mkdtempSync(join(tmpdir(), "poly-editor-rel-page-"))
     const rel = await startServer({ port: 0, dir: relDir, release: true })
@@ -628,10 +630,10 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(await ev(`document.getElementById('strict')`)).toBeNull()
       expect(await ev(`document.title`)).toBe("FF SYNTH EDITOR")
       const names = await ev(`[...document.querySelectorAll('#engines button')].map((b) => b.dataset.engine).join()`)
-      expect(names).toBe("ACD,FAT,VAP,WTFM,PERC,CHIP,FM4,JU6,DTYPE,CSTYPE,ATYPE,TTYPE,8TYPE,HANDTYPE,BTYPE,ARCTYPE,PHZ,PLK")
+      expect(names).toBe("ACD,FAT,VAP,WTFM,PERC,CHIP,FM4,JU6,DTYPE,CSTYPE,ATYPE,TTYPE,8TYPE,HANDTYPE,BTYPE,ARCTYPE,PHZ,PLK,ALCO")
       // release mode: the same four groups, the FF-engines together in the last one
       expect(await ev(`[...document.querySelectorAll('#engines .egroup')].map((g) => g.querySelector('.ghead').textContent).join('|')`)).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
-      expect(await ev(`[...document.querySelectorAll('#engines .egroup[data-group=ff] button')].map((b) => b.dataset.engine).join()`)).toBe("PHZ,PLK")
+      expect(await ev(`[...document.querySelectorAll('#engines .egroup[data-group=ff] button')].map((b) => b.dataset.engine).join()`)).toBe("PHZ,PLK,ALCO")
       expect(await ev(`document.querySelectorAll('#engines button.offtracker, #engines .exp, #engines .trk:not(:empty)').length`)).toBe(0)
       // every engine, one after the other: the text of the page never names what release mode leaves out
       const banned = /experimental|editor only|editor-only|Strict|not on your Tracker|pluck@/i
@@ -641,7 +643,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
         const text = await ev(`document.body.innerText + ' ' + [...document.querySelectorAll('[title]')].map((x) => x.title).join(' ')`)
         expect(text).not.toMatch(banned)
       }
-      // the voices are the firmware's 4 at most and the page runs Strict: MIDI sustain is not shown
+      // the voices are the firmware's (4 for every engine in tracker-ff 1.4.0, built in ACD included) and the page runs Strict: MIDI sustain is not shown
       await ev(`document.querySelector('#engines button[data-engine="ACD"]').click()`)
       await wait(`document.querySelector('#engines button.on').dataset.engine === 'ACD' && document.querySelectorAll('#poly option').length === 4`)
       expect(await ev(`[...document.getElementById('poly').options].map((o) => o.value).join()`)).toBe("1,2,3,4")
@@ -673,7 +675,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       "FM4 JU6 D-Type CS-Type A-Type T-Type 8-Type Hand-Type B-Type Arc-Type")
     expect(await evaluate(`document.querySelector('.egroup[data-group=plk]')`)).toBe(null)
     // the FF-engines: the engines of firmware.private.engines (the server marks them closed), together, in a row of their own below the other groups
-    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=ff] button')].map((b) => b.dataset.engine + ':' + b.firstChild.textContent).join(' ')`)).toBe("PHZ:PHZ PLK:Pluck")
+    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=ff] button')].map((b) => b.dataset.engine + ':' + b.firstChild.textContent).join(' ')`)).toBe("PHZ:PHZ PLK:Pluck ALCO:ALCO")
     expect((await evaluate(`[...document.querySelectorAll('.egroup[data-group=ff] button')].map((b) => b.dataset.engine).join()`)).split(",").sort()).toEqual([...firmware.private.engines].sort())
     expect(await evaluate(`document.querySelector('.egroup[data-group=ff] .ghead').textContent`)).toBe("FF-engines")
     expect(await evaluate(`getComputedStyle(document.querySelector('.egroup[data-group=ff] .ghead')).textTransform`)).toBe("uppercase")
@@ -687,7 +689,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await click("PHZ")
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'PHZ' && document.getElementById('engname').textContent === 'PHZ' && document.querySelectorAll('.section').length === 10`, "PHZ")
     await click("JU6")
-    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'JU6' && document.querySelectorAll('.section').length === 6 && document.getElementById('engname').textContent === 'JU6'`, "JU6 sections")
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'JU6' && document.querySelectorAll('.section').length === 7 && document.getElementById('engname').textContent === 'JU6'`, "JU6 sections")
     await click("ARCTYPE")
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ARCTYPE' && document.querySelectorAll('.section').length === 8 && document.getElementById('engname').textContent === 'Arc-Type'`, "Arc-Type sections")
     await until(`document.getElementById('status').textContent.includes('Arc-Type: 62 parameters')`, "the Arc-Type status line") // written after the patch list, a moment after the sections
@@ -713,7 +715,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
   }, 60_000)
   testPrivate("PHZ", "PLK")("closed engines (PHZ and PLK) sit under the FF-engines heading and carry an ff-engine tag in the header, open ones do not, the pads have no label of their own", async () => {
     expect(await evaluate(`document.querySelectorAll('#engines button small.ff').length`)).toBe(0)
-    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=ff] button')].map((b) => b.dataset.engine).sort().join()`)).toBe("PHZ,PLK")
+    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=ff] button')].map((b) => b.dataset.engine).sort().join()`)).toBe("ALCO,PHZ,PLK")
     const click = (name: string) => evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === '${name}').click()`)
     for (const [name, shown] of [["PLK", true], ["ACD", false], ["PHZ", true], ["JU6", false]] as const) {
       await click(name)
@@ -724,28 +726,50 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await click("ACD")
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
   }, 60_000)
+  testPrivate("ALCO")("ALCO A File and B File list the wave names of the bundled set (Sine first, never a number), picking one stores its path next to the value", async () => {
+    await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ALCO').click()`)
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO parameters")
+    const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
+    for (const n of ["A File", "B File"]) {
+      expect(await evaluate(`${row(n)}.querySelector('select')?.disabled`)).toBe(false)
+      expect(await evaluate(`${row(n)}.querySelector('select').options.length`)).toBe(144) // Sine and the 143 waves of public/waves
+      expect(await evaluate(`${row(n)}.querySelector('select').selectedOptions[0].textContent`)).toBe("Sine") // value 0, the firmware's word
+      expect(await evaluate(`[...${row(n)}.querySelectorAll('option')].filter((o) => /^\\d+$/.test(o.textContent.trim())).length`)).toBe(0) // no number anywhere
+    }
+    expect(await evaluate(`document.querySelectorAll('.param.unavailable').length`)).toBe(0)
+    expect(await evaluate(`document.querySelectorAll('.param input:disabled, .param select:disabled').length`)).toBe(0)
+    await evaluate(`(() => { const s = ${row("A File")}.querySelector('select'); s.value = '5'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`${row("A File")}.querySelector('select').selectedOptions[0].textContent === 'AKWF_0451'`, "the fifth wave")
+    await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ACD').click()`)
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
+  }, 60_000)
   testPrivate("PHZ", "PLK")("the page says which firmware it matches, Strict (match my Tracker) hides the engines and extras the Tracker does not have", async () => {
-    expect(await evaluate(`document.getElementById('fwbadge').textContent`)).toBe("matches tracker-ff 1.2.0")
+    expect(await evaluate(`document.getElementById('fwbadge').textContent`)).toBe(`matches ${firmware.label}`)
     const click = (name: string) => evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === '${name}').click()`)
     const tick = async (on: boolean) => { await evaluate(`(() => { const c = document.getElementById('strict'); c.checked = ${on}; c.dispatchEvent(new Event('change', { bubbles: true })) })()`); await sleep(400) }
     await click("ACD")
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
     const polyOpts = () => evaluate(`[...document.getElementById('poly').options].map((o) => o.textContent).join('|')`)
     const heads = () => evaluate(`[...document.querySelectorAll('.egroup')].filter((g) => !g.hidden).map((g) => g.querySelector('.ghead').textContent).join('|')`)
+    // ACD is built in, but the Tracker's Instrument Parameters page stops every engine at 4 in tracker-ff 1.4.0: 5 to 8 are an editor-only preview
     expect(await polyOpts()).toBe("1 (mono legato)|2|3|4|5 (editor only)|6 (editor only)|7 (editor only)|8 (editor only)")
     expect(await evaluate(`document.getElementById('strict').checked`)).toBe(false)
     expect(await heads()).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
     expect(await evaluate(`document.querySelector('#engines button[data-engine=PLK]').hidden`)).toBe(false)
     await tick(true)
     try {
-      // tracker-ff 1.2.0 has every engine of the editor in its release image: Strict hides none of them, it only caps the extras
+      // tracker-ff 1.4.0 has every engine of the editor in its release image: Strict hides none of them, it only caps the extras
       expect(await evaluate(`document.querySelector('#engines button[data-engine=PLK]').hidden`)).toBe(false)
       expect(await heads()).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
       expect(await evaluate(`document.querySelector('#engines button[data-engine=ARCTYPE]').hidden`)).toBe(false)
       expect(await evaluate(`document.querySelector('#engines button[data-engine=PHZ]').hidden`)).toBe(false)
       expect(await evaluate(`document.querySelector('#engines button[data-engine=HANDTYPE]').hidden`)).toBe(false)
-      expect(await polyOpts()).toBe("1 (mono legato)|2|3|4") // capped at the firmware's number, a remembered 8 is held to it
-      expect(await evaluate(`document.getElementById('poly').value`)).toBe("4")
+      expect(await polyOpts()).toBe("1 (mono legato)|2|3|4") // ACD: capped at the firmware's 4 as every engine
+      // a plugin engine is capped at the firmware's 4 too (plug_abi.h max_voices)
+      await click("JU6")
+      await until(`document.querySelector('#engines button.on')?.dataset.engine === 'JU6' && document.getElementById('status').textContent.startsWith('JU6')`, "JU6")
+      expect(await evaluate(`document.getElementById('poly').options.length`)).toBe(4)
+      expect(Number(await evaluate(`document.getElementById('poly').value`))).toBeLessThanOrEqual(4)
       // a one voice engine stays one voice
       await click("PERC")
       await until(`document.querySelector('#engines button.on')?.dataset.engine === 'PERC'`, "PERC")
@@ -759,6 +783,8 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     } finally { await tick(false) }
     expect(await evaluate(`document.querySelector('#engines button[data-engine=PLK]').hidden`)).toBe(false)
     expect(await heads()).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
+    await click("ACD")
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
     expect(await polyOpts()).toBe("1 (mono legato)|2|3|4|5 (editor only)|6 (editor only)|7 (editor only)|8 (editor only)")
   }, 60_000)
   // ---- typed values and arrow keys on the sliders (public/valuefield.js, POST /api/typed). Real key events through the Chrome protocol.
@@ -1064,7 +1090,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
         meta.macros.slice(0, 6).forEach((mac: any, m: number) => { if (mac.bipolar) { bipolarSeen++; expect(r.macros[m]).toBe("49.6 %") } })
         // the parameter readouts are the host's own text: describe gives them (and the macro "->" part) for the same macro values
         const d = await (await fetch(srv.url + "/api/describe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ engine: name, patch: meta.init, macroValues: neutral }) })).json()
-        const expected = meta.params.map((p: any, i: number) => (p.names ? "" : d.finalTexts[i] !== d.texts[i] ? `${d.texts[i]} \u2192 ${d.finalTexts[i]}` : d.texts[i]))
+        const expected = meta.params.map((p: any, i: number) => (p.names || isWaveParam(p) ? "" : d.finalTexts[i] !== d.texts[i] ? `${d.texts[i]} \u2192 ${d.finalTexts[i]}` : d.texts[i]))
         const shown = r.vals.map((t: string | null, i: number) => (t === null ? null : i)).filter((i: number | null) => i !== null) as number[]
         expect(shown.length).toBeGreaterThan(5)
         expect(shown.map((i) => r.vals[i])).toEqual(shown.map((i) => expected[i]))
@@ -1423,7 +1449,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`document.getElementById('engines').querySelector('[data-engine=FAT]').click()`)
       await until(`document.querySelector('#engines button.on')?.dataset.engine === 'FAT' && document.querySelectorAll('.param').length === 25`, "FAT")
       await evaluate(`document.getElementById('engines').querySelector('[data-engine=ACD]').click()`)
-      await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.querySelectorAll('.param').length === 29`, "ACD again")
+      await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.querySelectorAll('.param').length === 32`, "ACD again")
       await evaluate(`document.getElementById('randseed').value = ''; document.activeElement.blur()`)
     }
 
@@ -1432,7 +1458,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(await evaluate(`document.getElementById('randgo').textContent`)).toContain("Randomize")
       expect(await evaluate(`document.getElementById('randamt').value`)).toBe("100")
       expect(await evaluate(`[...document.querySelectorAll('#randsecs input')].map((c) => c.dataset.section).join('|')`)).toBe("Oscillator|Filter|Amp Envelope|Envelope|LFO|Voice")
-      expect(await evaluate(`document.querySelectorAll('.param .lock').length`)).toBe(29)
+      expect(await evaluate(`document.querySelectorAll('.param .lock').length`)).toBe(32)
       expect(await evaluate(`document.getElementById('randundo').disabled`)).toBe(true)
       expect(await evaluate(`document.getElementById('randmacros').checked`)).toBe(false) // macros are off by default
     })
@@ -1486,7 +1512,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`document.getElementById('engines').querySelector('[data-engine=FAT]').click()`)
       await until(`document.querySelectorAll('.param').length === 25 && document.querySelectorAll('.param.locked').length === 0`, "FAT without locks")
       await evaluate(`document.getElementById('engines').querySelector('[data-engine=ACD]').click()`)
-      await until(`document.querySelectorAll('.param').length === 29 && document.querySelectorAll('.param.locked').length === 2`, "ACD locks back")
+      await until(`document.querySelectorAll('.param').length === 32 && document.querySelectorAll('.param.locked').length === 2`, "ACD locks back")
       await click("randunlock")
       expect(await evaluate(`document.querySelectorAll('.param.locked').length`)).toBe(0)
     }, 60_000)
@@ -1906,7 +1932,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(await text("recipenote")).toContain("algorithm 2")
       // a fresh page: everything the page remembered is gone, only the text is carried over
       await evaluate(`location.reload()`)
-      await until(`document.querySelectorAll('.param').length === 29 && document.querySelectorAll('#randhist li').length === 1 && document.getElementById('randgo')`, "a fresh page")
+      await until(`document.querySelectorAll('.param').length === 32 && document.querySelectorAll('#randhist li').length === 1 && document.getElementById('randgo')`, "a fresh page")
       expect(await rows()).not.toEqual(want.rows)
       await evaluate(`(() => { const f = document.getElementById('recipetext'); f.value = ${JSON.stringify("  " + code + "\n")}; return true })()`)
       await click("recipepaste")
@@ -1989,18 +2015,34 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(await evaluate(`document.getElementById('recipenote').className`)).toContain("warn")
       expect((await hist()).length).toBe(2)
       // a recipe records the firmware tag, and one made on another release names both versions in its warning (and still replays)
-      expect(JSON.parse(Buffer.from(one.slice("polyrec.".length), "base64url").toString()).w).toBe("tracker-ff-v1.2.0")
+      expect(JSON.parse(Buffer.from(one.slice("polyrec.".length), "base64url").toString()).w).toBe(firmware.tag)
       await click("init"); await until(`document.getElementById('status').textContent === 'Init patch'`, "Init")
       await paste(b64({ f: 2, e: "ACD", b: { b: "init" }, s: [["r", sc(8), 100, 0, [], 0]], w: "tracker-ff-v1.0.0" }))
       await until(`document.getElementById('status').textContent.startsWith('Recipe replayed')`, "the replay of a recipe from another firmware")
-      expect(await text("recipenote")).toContain("made on tracker-ff 1.0.0, you are on tracker-ff 1.2.0")
+      expect(await text("recipenote")).toContain(`made on tracker-ff 1.0.0, you are on ${firmware.label}`) // (an rc pin shows as "tracker-ff 1.4.0 RC", recipe.js firmwareLabel)
       expect(await evaluate(`document.getElementById('recipenote').className`)).toContain("warn")
       // the same release: no warning
       await click("init"); await until(`document.getElementById('status').textContent === 'Init patch'`, "Init")
-      await paste(b64({ f: 2, e: "ACD", b: { b: "init" }, s: [["r", sc(9), 100, 0, [], 0]], w: "tracker-ff-v1.2.0" }))
+      await paste(b64({ f: 2, e: "ACD", b: { b: "init" }, s: [["r", sc(9), 100, 0, [], 0]], w: firmware.tag }))
       await until(`document.getElementById('status').textContent.startsWith('Recipe replayed')`, "the replay on the same firmware")
       expect(await text("recipenote")).toBe("Replayed 1 step from Init")
       await evaluate(`document.getElementById('recipetext').value = ''`)
     }, 120_000)
   })
+  // last: it reloads the page (the shared page state starts over)
+  testPrivate("ALCO")("with no usable wave set (MANIFEST.txt cannot be read) the A File and B File rows are not listed, every other ALCO parameter is", async () => {
+    await cdp.send("Network.enable", {}, session)
+    await cdp.send("Network.setBlockedURLs", { urls: ["*waves/MANIFEST.txt*"] }, session)
+    try {
+      await cdp.send("Page.reload", {}, session)
+      await until(`document.querySelectorAll('#patches option').length === 3`, "the page after the reload")
+      await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ALCO').click()`)
+      await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length > 60`, "ALCO parameters")
+      expect(await evaluate(`document.querySelectorAll('.param').length`)).toBe(72) // 74 minus the two wave rows
+      expect(await evaluate(`[...document.querySelectorAll('.param .pname')].filter((n) => /File$/.test(n.textContent)).length`)).toBe(0)
+    } finally {
+      await cdp.send("Network.setBlockedURLs", { urls: [] }, session)
+      await cdp.send("Page.reload", {}, session)
+    }
+  }, 60_000)
 })

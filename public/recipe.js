@@ -48,8 +48,11 @@ export function shortHash(hex) {
   return (h >>> 0).toString(16).padStart(8, "0")
 }
 
-/** "tracker-ff-v1.1.0" -> "tracker-ff 1.1.0" (anything else is shown as it is) */
-export const firmwareLabel = (tag) => String(tag).replace(/^tracker-ff-v(?=\d)/, "tracker-ff ")
+/** "tracker-ff-v1.1.0" -> "tracker-ff 1.1.0", a pre-release pin "rc:<sha>@release-1.4.0-int" -> "tracker-ff 1.4.0 RC" (anything else is shown as it is) */
+export const firmwareLabel = (tag) => {
+  const rc = /^rc:[0-9a-f]{40}@release-(\d+\.\d+\.\d+)(?:-int)?$/.exec(String(tag))
+  return rc ? `tracker-ff ${rc[1]} RC` : String(tag).replace(/^tracker-ff-v(?=\d)/, "tracker-ff ")
+}
 
 /** null when the recipe was made on the firmware tag the editor matches now (or does not say), else a warning that names both versions. */
 export function firmwareWarning(code, currentTag) {

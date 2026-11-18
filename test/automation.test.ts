@@ -28,8 +28,10 @@ for (const engine of ["ACD", "WTFM", "CHIP"]) {
     const m = await host.request({ cmd: "meta", engine })
     mkdirSync(join(tmp, engine), { recursive: true })
     const plain = join(tmp, engine, "plain.patch")
-    await host.request({ cmd: "save", path: plain, patch: m.init })
-    const withAuto = Buffer.concat([readFileSync(plain), block]) // field 64 is the highest field number: last in the file, as the firmware writes it
+    // macro depth Add: no field 100 (tracker-ff 1.4.0 macroMode, a new patch is Scale and writes it last), so field 64 is the highest field number in
+    // this file and goes last, as the firmware writes it
+    await host.request({ cmd: "save", path: plain, patch: { ...m.init, macroMode: 0 } })
+    const withAuto = Buffer.concat([readFileSync(plain), block])
     const src = join(tmp, engine, "auto.patch")
     writeFileSync(src, withAuto)
     const l = await host.request({ cmd: "load", path: src, engine })

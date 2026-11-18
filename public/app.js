@@ -5,10 +5,22 @@ import { attachCombobox } from "/combobox.js"
 import { defaultNames, fetchManifest } from "/defaults.js"
 import { saveName } from "/filename.js"
 import { createHistory, parseSeed, newSeed, formatSeed, sectionNames, SILENT_PEAK, ALGO, ALGORITHMS, unknownAlgo } from "/randomize.js"
-import { MIXERS, emptyState, normalizeState, defaults as insertDefaults, clampParam, loadInsertModules, loadHost, InsertChain, parseFloatWav, FX_PARAMS, LIMITER_PARAMS, TEMPO, sendOf, fxSending, limiterOn } from "/inserts.js"
+import { MIXERS, emptyState, normalizeState, defaults as insertDefaults, clampParam, endName, paramValueText, namedValue, loadInsertModules, loadHost, InsertChain, parseFloatWav, FX_PARAMS, LIMITER_PARAMS, TEMPO, sendOf, fxSending, limiterOn } from "/inserts.js"
 import { sends as SEND_GAINS, levels as LEVEL_GAINS, limiter as LIMITER_STEPS } from "/fx-tables.js"
 import { K_STEPS, isTypingTarget, macroText, fmtNum, MACRO_DECIMALS, nextTextPosition, parseNumber, parsePlain, parseDb, parseMilli, stepsOf, movePosition, attachArrows, attachNativeArrows, attachValueEdit } from "/valuefield.js"
+import { isWaveParam, loadWaveSet, waveLabel, refInForce, pickWave, waveListHas, cutName } from "/waves.js"
 import { rollSettings, describeSettings, applyRoll, buildRecipe, encodeRecipe, encodeRollCode, decodeCode, replaySteps, diffEdits, shortHash, resultWarning, firmwareWarning } from "/recipe.js"
+
+// The curated wave set the page bundles (public/waves, public/waves.js): ALCO's A File and B File are lists of its wave names, never numbers (the wording of the
+// firmware's own editor). With no usable wave (the files cannot be read or fail their sha256) the two rows are not listed at all, as the firmware does. Randomize
+// leaves them alone: a wave file is a deliberate choice.
+const wavesState = { set: null, problem: "" }
+const wavesReady = loadWaveSet(async (name) => {
+  const r = await fetch("waves/" + name)
+  if (!r.ok) throw new Error(`waves/${name}: ${r.status}`)
+  return new Uint8Array(await r.arrayBuffer())
+}).then((set) => { wavesState.set = set }, (e) => { wavesState.set = null; wavesState.problem = String(e?.message ?? e) })
+const waveIndexes = (meta) => (meta?.params ?? []).flatMap((p, i) => (isWaveParam(p) ? [i] : []))
 const $ = (id) => document.getElementById(id)
 // The static site (GitHub Pages, scripts/pages.ts marks its index.html with data-static="1"): no server. The /api requests are answered in the page by the
 // wasm host (static-api.js, a file only that build has), live audio runs the host in the AudioWorklet (worklet-static.js), files are opened and downloaded.
@@ -82,7 +94,7 @@ async function init() {
   st.dir = cfg.dir; $("dir").value = cfg.dir
   const dl = $("vols"); dl.innerHTML = ""
   for (const v of cfg.volumes) { const o = document.createElement("option"); o.value = v.path; o.label = v.hasPatches ? v.name : v.name + " (no Patches folder)"; dl.append(o) }
-  if (!st.dir) { const v = cfg.volumes.find((x) => x.hasPatches); if (v) { st.dir = v.path; $("dir").value = v.path; await api("POST", "/api/config", { dir: v.path }) } }
+  if (!st.dir) { const v = cfg.volumes.find((x) => x.hasPatches && !x.builtin); if (v) { st.dir = v.path; $("dir").value = v.path; await api("POST", "/api/config", { dir: v.path }) } }
   paintStrictEngines()
   await selectEngine(engines[0].name)
 }
@@ -104,6 +116,8 @@ async function selectEngine(name) {
   st.engine = name
   for (const b of $("engines").querySelectorAll("button")) b.classList.toggle("on", b.dataset.engine === name)
   const meta = await api("GET", "/api/meta/" + name)
+  if (mine !== engineSeq) return
+  await wavesReady // the wave rows are built from the set (or left out without it)
   if (mine !== engineSeq) return
   st.meta = meta
   st.patch = structuredClone(st.meta.init)
@@ -136,7 +150,12 @@ function buildUi() {
       const name = document.createElement("div"); name.className = "pname"; name.textContent = p.name; 
       const val = document.createElement("div"); val.className = "val"
       let input
-      if (p.names) {
+      const wave = isWaveParam(p)
+      if (wave && !wavesState.set) continue // no usable /Waves: the row is not listed
+      if (wave) {
+        input = document.createElement("select"); input.className = "wavesel"
+        input.onchange = () => setWave(id, input.value)
+      } else if (p.names) {
         input = document.createElement("select")
         p.names.forEach((n, i) => { const o = document.createElement("option"); o.value = String(p.min + i); o.textContent = n; input.append(o) })
         input.onchange = () => setValue(id, Number(input.value))
@@ -160,7 +179,7 @@ function buildUi() {
       row.addEventListener("pointerdown", (e) => { if (e.altKey) { e.preventDefault(); e.stopPropagation(); if (e.shiftKey) soloLock(id); else toggleLock(id) } }, true)
       row.addEventListener("click", (e) => { if (e.altKey) { e.preventDefault(); e.stopPropagation() } }, true)
       els.params[id] = { input, val, row, lock }
-      if (!p.names) attachValueEdit(val, { label: `${p.name} value`, text: () => typedText(id), commit: (t) => commitTyped(id, t), fail: (m) => status(m, "err") })
+      if (!p.names && !wave) attachValueEdit(val, { label: `${p.name} value`, text: () => typedText(id), commit: (t) => commitTyped(id, t), fail: (m) => status(m, "err") })
     }
     sec.append(card)
   }
@@ -185,6 +204,7 @@ function buildUi() {
 }
 
 function renderMacroLabels() {
+  $("macromode").value = String(st.patch.macroMode === 1 ? 1 : 0) // field 100: 0 Add, 1 Scale (absent = Add)
   for (let m = 0; m < 6; m++) {
     const mac = st.patch.macros[m]; const e = els.macros[m]
     e.name.textContent = mac?.name || `Macro ${m + 1}`
@@ -193,10 +213,38 @@ function renderMacroLabels() {
   }
 }
 
+/** A wave file row: the list is Sine and the wave names (built once), plus one extra entry while the patch holds what the list has not: "Missing" for a value past it,
+ *  "? name" for a stored path the set does not have (the stored name is kept, so the patch still says which wave it wants). */
+function paintWave(id, e) {
+  const names = wavesState.set.names, sel = e.input
+  if (!sel.options.length) {
+    const add = (value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.append(o) }
+    add("0", "Sine")
+    names.forEach((n, i) => add(String(i + 1), waveLabel(i + 1, null, names)))
+  }
+  sel.querySelector("option[data-extra]")?.remove()
+  const value = Math.round(st.patch.values[id] ?? 0), ref = refInForce(st.patch, id)
+  let at = value
+  if (ref) {
+    const j = names.indexOf(ref.path) >= 0 ? names.indexOf(ref.path) : names.indexOf(ref.path.slice(ref.path.lastIndexOf("/") + 1))
+    at = j >= 0 ? j + 1 : -1
+  } else if (value > names.length) at = -1
+  if (at < 0) {
+    const o = document.createElement("option"); o.value = "x"; o.dataset.extra = "1"; o.textContent = waveLabel(value, ref, names); sel.append(o); sel.value = "x"
+  } else sel.value = String(at)
+  e.val.textContent = ""
+}
+async function setWave(id, v) {
+  const k = Number(v)
+  if (!Number.isInteger(k) || k < 0 || k > wavesState.set.names.length) return
+  st.dirty = true; pickWave(st.patch, id, k, wavesState.set.names); syncEdits(); liveSwap(); await refresh()
+}
+
 function paintParams() {
   st.meta.params.forEach((p, id) => {
     const e = els.params[id]; if (!e) return
     const v = st.patch.values[id] ?? p.def
+    if (isWaveParam(p)) { paintWave(id, e); return }
     if (p.names) e.input.value = String(Math.round(v))
     else if (document.activeElement !== e.input) { e.input.value = st.knobs[id] ?? 0; fill(e.input) }
     if (e.val.dataset.editing) return // a value is being typed there
@@ -344,7 +392,7 @@ $("randunlock").onclick = () => { delete lockStore[st.engine]; writeJson("poly-e
 $("randlast").onclick = () => { if ($("randlast").dataset.seed) $("randseed").value = $("randlast").dataset.seed }
 
 // What the panel says now, as the settings of a roll (seed null: the field is blank).
-const controls = (seed, algo = ALGO) => rollSettings(st.meta, { seed: seed ?? 0n, algo, amount: Number($("randamt").value), sections: [...rand.sections], locks: locksOf(st.engine), macros: $("randmacros").checked })
+const controls = (seed, algo = ALGO) => rollSettings(st.meta, { seed: seed ?? 0n, algo, amount: Number($("randamt").value), sections: [...rand.sections], locks: new Set([...locksOf(st.engine), ...waveIndexes(st.meta)]), macros: $("randmacros").checked })
 // Put the panel back to the settings of a step (null: the base, no roll has produced this state: seed field and last seed are cleared).
 function applyControls(s) {
   const last = $("randlast")
@@ -361,8 +409,10 @@ function applyControls(s) {
 }
 
 // ---- history
-const snapshot = () => ({ values: [...st.patch.values], macros: structuredClone(st.patch.macros ?? []), dirty: st.dirty })
-const sameState = (a, b) => a.values.length === b.values.length && a.values.every((v, i) => Object.is(v, b.values[i])) && JSON.stringify(a.macros) === JSON.stringify(b.macros)
+const snapshot = () => ({ values: [...st.patch.values], macros: structuredClone(st.patch.macros ?? []), waves: structuredClone(st.patch.waves ?? []), dirty: st.dirty })
+/** the wave references of a snapshot back into a patch (none: the field is not there, as the host leaves it out) */
+const setWaves = (patch, waves) => { if (waves?.length) patch.waves = structuredClone(waves); else delete patch.waves; return patch }
+const sameState = (a, b) => a.values.length === b.values.length && a.values.every((v, i) => Object.is(v, b.values[i])) && JSON.stringify(a.macros) === JSON.stringify(b.macros) && JSON.stringify(a.waves ?? []) === JSON.stringify(b.waves ?? [])
 /** A new base: Init, or a loaded patch ({ kind: "patch", name }). Drops every step. */
 function resetHistory(base) {
   rand.base = base; rand.checkId++
@@ -405,7 +455,7 @@ function paintRandHistory() {
 }
 // Land on a step: the patch and the unsaved-edits flag as they were, the panel as that step used it, the stream gets live.patch.
 async function land(entry) {
-  st.patch.values = [...entry.snap.values]; st.patch.macros = structuredClone(entry.snap.macros); st.dirty = entry.snap.dirty
+  st.patch.values = [...entry.snap.values]; st.patch.macros = structuredClone(entry.snap.macros); setWaves(st.patch, entry.snap.waves); st.dirty = entry.snap.dirty
   rand.checkId++; seedMessage("")
   applyControls(lastRoll(rand.history.index))
   renderMacroLabels(); liveSwap(); paintRandHistory(); await refresh()
@@ -487,7 +537,7 @@ async function baseInfo() {
   if (rand.base.kind !== "patch") return { kind: "init" }
   return { kind: "patch", name: rand.base.name, hash: await patchHash(entryPatch(rand.history.entries[0])) }
 }
-const entryPatch = (entry) => ({ ...st.patch, values: [...entry.snap.values], macros: structuredClone(entry.snap.macros) })
+const entryPatch = (entry) => setWaves({ ...st.patch, values: [...entry.snap.values], macros: structuredClone(entry.snap.macros) }, entry.snap.waves)
 const patchHex = async (patch) => (await api("POST", "/api/encode", { patch })).hex
 const patchHash = async (patch) => shortHash(await patchHex(patch))
 async function copyText(text) {
@@ -778,6 +828,8 @@ function liveSend(msg, track = false) {
 const liveOpen = () => liveSend({ cmd: "live.open", engine: st.engine, patch: st.patch, macroValues: st.macroValues, voices: voicesOf(st.engine), strict: st.strict })
 // a patch swap keeps the voices (and the held notes) sounding, liveOpen cuts them
 const liveSwap = () => liveSend({ cmd: "live.patch", patch: st.patch, macroValues: st.macroValues })
+// Macro depth Add / Scale (tracker-ff 1.4.0 patch field 100): a patch setting, so the stream gets the whole patch again
+$("macromode").onchange = () => { st.patch.macroMode = Number($("macromode").value) === 1 ? 1 : 0; st.dirty = true; syncEdits(); liveSwap(); refresh() }
 const lit = new Set() // notes lit on the on-screen keys by the live path (computer keys, mouse, MIDI), kept so an octave shift can paint them again
 const liveNote = (on, note, velocity = Number($("vel").value)) => {
   liveSend({ cmd: "live.note", on, note, velocity }, on)
@@ -835,7 +887,7 @@ async function startLive() {
 /** Live audio of the static site: the wasm host in the AudioWorklet (worklet-static.js), the page sends it the request lines the server page sends over the WebSocket. */
 async function startStaticLive() {
   const sapi = await staticApi()
-  const { host, engines } = await sapi.liveHost()
+  const { host, engines, waves } = await sapi.liveHost()
   if (!live.loaded) { await ctx.audioWorklet.addModule("/worklet-static.js"); live.loaded = "static" }
   const node = new AudioWorkletNode(ctx, "poly-live", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { engineRate: 44117.647, target: TARGET_FRAMES } })
   node.connect(ctx.destination)
@@ -862,7 +914,7 @@ async function startStaticLive() {
       live.heardMs = Math.max(0, played - t0); live.sent.delete(m.cmdId)
     }
   }
-  node.port.postMessage({ type: "host-init", host, engines })
+  node.port.postMessage({ type: "host-init", host, engines, waves })
   Object.assign(live, { on: true, ws: link, node, stats: null, heardMs: null, gapMax: 0, lastMsg: 0 })
   startChain(node)
   $("livebtn").classList.add("on"); $("livebtn").textContent = "Live audio: on"
@@ -985,10 +1037,10 @@ function insParamRow(slot, man, p, i) {
   }
   input.setAttribute("aria-label", `${man.name} ${p.name}`)
   input.dataset.index = String(i)
-  const show = () => { val.textContent = p.enum ? "" : `${Number(input.value)}${p.unit ? " " + p.unit : ""}`; fill(input) }
+  const show = () => { val.textContent = p.enum ? "" : paramValueText(p, Number(input.value)); fill(input) }
   if (!p.enum) {
     attachNativeArrows(input)
-    attachValueEdit(val, { label: `${man.name} ${p.name} value`, text: () => String(Number(input.value)), fail: (m) => status(m, "err"), commit: (t) => commitNative(input, parsePlain(t, p)) })
+    attachValueEdit(val, { label: `${man.name} ${p.name} value`, text: () => endName(p, Number(input.value)) ?? String(Number(input.value)), fail: (m) => status(m, "err"), commit: (t) => commitNative(input, namedValue(p, t) ?? parsePlain(t, p)) })
   }
   input.addEventListener("input", () => {
     const v = clampParam(p, Number(input.value))

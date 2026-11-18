@@ -226,7 +226,7 @@ describe.skipIf(!ready)("Master delay and reverb on the main page in headless Ch
     expect(await top("#fx")).toBeGreaterThanOrEqual(await bottom("#macros"))
     expect(await top("#inserts")).toBeGreaterThanOrEqual(await bottom("#fx"))
     expect(await top("#limiter")).toBeGreaterThanOrEqual(await bottom("#inserts"))
-    expect(await evaluate("[...document.querySelectorAll('main > *')].map((e) => e.id || e.className).join()")).toBe("deck,macros,sections,master")
+    expect(await evaluate("[...document.querySelectorAll('main > *')].map((e) => e.id || e.className).join()")).toBe("deck,macromode,macros,sections,master")
     expect(await evaluate("[...document.querySelectorAll('#master > *')].map((e) => e.id).join()")).toBe("fx,inserts,limiter")
   })
 

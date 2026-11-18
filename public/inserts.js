@@ -103,6 +103,25 @@ export const fxSending = (state, engine) => { const s = sendOf(state, engine); r
 export const emptyState = () => ({ mixer: 0, slots: [{ name: null, values: [] }, { name: null, values: [] }], fx: fxDefaults() })
 
 export const defaults = (man) => man.params.map((p) => p.def)
+
+/** The name a module gives an end of a parameter's range (the manifest's min_name and max_name, the device's PLUG_PARAM_NAME_MIN and PLUG_PARAM_NAME_MAX,
+ *  "Auto" for Glue's Makeup) when value v sits there, else null. */
+export function endName(p, v) {
+  if (p.enum) return null
+  if (p.min_name !== undefined && v <= p.min) return p.min_name
+  if (p.max_name !== undefined && v >= p.max) return p.max_name
+  return null
+}
+/** The text of a value of a module parameter: the end name where it has one, else the number and the unit. */
+export const paramValueText = (p, v) => endName(p, v) ?? `${v}${p.unit ? " " + p.unit : ""}`
+/** The value a typed name stands for (the same name the device shows, any case), null when the text is not one of the parameter's end names. */
+export function namedValue(p, text) {
+  const t = String(text).trim().toLowerCase()
+  if (!t || p.enum) return null
+  if (p.min_name !== undefined && t === p.min_name.toLowerCase()) return p.min
+  if (p.max_name !== undefined && t === p.max_name.toLowerCase()) return p.max
+  return null
+}
 const clamp = (p, v) => {
   if (!Number.isFinite(v)) return p.def
   const x = Math.min(p.max, Math.max(p.min, v))

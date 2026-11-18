@@ -7,11 +7,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import * as ff from "../public/ffmod.js"
+import { attachWaves, buildWaveBlob, loadWaveSet } from "../public/waves.js"
 import { firmware } from "./firmware"
 import { modulesDir } from "./modules-dir"
 import { FRAME_BLOCK, FRAME_MAGIC } from "./live"
 
 const root = join(import.meta.dir, "..")
+/** public/waves: the curated wave set the page bundles, in the host's files service for ALCO's A File and B File (every file checked against MANIFEST.txt). */
+export const wavesDir = join(root, "public/waves")
+let waveBlob: Promise<Uint8Array | null> | null = null
+export const waveBlobOnce = () => (waveBlob ??= existsSync(join(wavesDir, "MANIFEST.txt"))
+  ? loadWaveSet(async (name: string) => new Uint8Array(readFileSync(join(wavesDir, name)))).then(buildWaveBlob)
+  : Promise.resolve(null))
+
 export const wasmHostFile = join(root, "build/wasm/runtime/poly.mjs")
 const indexFile = () => join(modulesDir(), "index.json")
 
@@ -35,6 +43,8 @@ export class WasmHost {
     if (!mods.length) return null
     const m = await (await import(wasmHostFile)).default()
     const names: string[] = []
+    const blob = await waveBlobOnce()
+    if (blob) attachWaves(m, blob)
     for (const e of mods) {
       const bytes = new Uint8Array(readFileSync(join(modulesDir(), e.wasm)))
       const man = JSON.parse(readFileSync(join(modulesDir(), e.manifest), "utf8"))

@@ -1,7 +1,7 @@
 // Builds the editor host as WebAssembly (emscripten), into build/wasm/<target>/poly.mjs + poly.wasm. Two targets:
 //  - linked:  every engine of vendor/FIRMWARE.json linked in, PHZ and PLK too. DEV ONLY: it needs their unpublished source (POLY_PRIVATE_SOURCE=1 scripts/vendor.sh), the
 //             public build never makes it. The reference the runtime target is checked against.
-//  - runtime: the same, minus the engines that arrive as runtime modules (RUNTIME_ENGINES: PHZ and PLK from the engines set, JU6 from the public one). Their slots in the
+//  - runtime: the same, minus the engines that arrive as runtime modules (RUNTIME_ENGINES: PHZ, PLK and ALCO from the engines set, JU6 from the public one). Their slots in the
 //             firmware's engine list stay (the public numbers of engine_list.h), their code comes from <id>.wasm at run time (public/ffmod.js).
 // Both have the two master insert slots (host/modules.cpp), the inserts are always runtime modules.
 // The engine module flags of the module repositories (their wasm.json "cxxflags") must equal `common` below.
@@ -24,6 +24,7 @@ export const RUNTIME_ENGINES: Record<string, string[]> = {
   PHZ: ["synth-open/engine_phz.cpp", "synth-open/phz/phz.cpp"], // ours, the engines set
   PLK: ["synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp"], // ours, the engines set
   JU6: ["synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp"], // a public OpenTracker port, built and published by the firmware repository
+  ALCO: ["synth-open/engine_alco.cpp", "synth-open/alco/alco.cpp"], // ours, the engines set (not in the firmware's engine_list.h: added to the run time list at attach)
 }
 
 /** The compile flags every engine source gets in the wasm host. A runtime engine module must be built with exactly these. */
@@ -39,7 +40,7 @@ const includes = [
 const engineDefs = firmware.engines.map((n) => `-DSYNTH_ENGINE_${n}`)
 const exportsList = ["_ph_request", "_ph_block", "_ph_voices", "_ph_held", "_malloc", "_free", "_ffm_host", "_ffm_abi", "_ffm_wasm_abi", "_ffm_host_level",
   "_ffm_attach_synth", "_ffm_insert_set", "_ffm_insert_param", "_ffm_insert_bypass", "_ffm_insert_reset", "_ffm_buf", "_ffm_insert_process_raw",
-  "_ffm_chain_buf", "_ffm_mixer_set", "_ffm_chain_active", "_ffm_fx_params", "_ffm_fx_apply", "_ffm_fx_reset", "_ffm_engine_active", "_ffm_engine_block", "_ffm_fx_table"]
+  "_ffm_chain_buf", "_ffm_mixer_set", "_ffm_chain_active", "_ffm_fx_params", "_ffm_fx_apply", "_ffm_fx_reset", "_ffm_engine_active", "_ffm_engine_block", "_ffm_fx_table", "_ffm_waves_load"]
 const link = [
   "-O2", "-fwasm-exceptions", "-sMODULARIZE", "-sEXPORT_ES6", "-sALLOW_MEMORY_GROWTH", "-sALLOW_TABLE_GROWTH", "-sENVIRONMENT=web,worker,node",
   `-sEXPORTED_FUNCTIONS=${exportsList.join(",")}`, "-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,FS,HEAPU8,HEAPF32,HEAPU32,wasmTable,wasmMemory",
@@ -99,7 +100,7 @@ export async function buildWasm(t: Target, force = false): Promise<{ rebuilt: nu
   const fxStamp = Math.max(newestUnder(join(root, "vendor/fx")), newestUnder(join(root, "host/fx")), statSync(join(root, "host/fx.h")).mtimeMs)
   const isFx = (src: string) => src.startsWith(join(root, "vendor/fx")) || src === fxGlue
   const todo = jobs.filter((j) => force || !existsSync(j.obj) || statSync(j.obj).mtimeMs < Math.max(statSync(j.src).mtimeMs, isFx(j.src) ? fxStamp : 0))
-  const res = await Promise.all(todo.map(async (j) => ({ j, r: await run([em("em++"), ...common, "-fwasm-exceptions", ...(j.includes ?? includes), ...engineDefs, ...j.flags, "-c", j.src, "-o", j.obj]) })))
+  const res = await Promise.all(todo.map(async (j) => ({ j, r: await run([em("em++"), ...common, "-ffile-prefix-map=" + root + "=.", "-fwasm-exceptions", ...(j.includes ?? includes), ...engineDefs, ...j.flags, "-c", j.src, "-o", j.obj]) })))
   const bad = res.filter((x) => x.r.code !== 0)
   if (bad.length) throw new Error("compile failed:\n" + bad.map((b) => `${b.j.src}\n${b.r.err}`).join("\n"))
   const out = join(outDir(t), "poly.mjs")

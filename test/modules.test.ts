@@ -16,6 +16,7 @@ import { join } from "node:path"
 import { EMCC_VERSION, EMSDK, RUNTIME_ENGINES, buildWasm, common, missingPrivateSource, outDir } from "../scripts/build-wasm"
 import { compatProblems, fetchModules, fromDir, lock, modulesDir, setDir } from "../scripts/modules"
 import { useTempModules } from "./temp-modules"
+import { firmware } from "../server/firmware"
 import * as ff from "../public/ffmod.js"
 import { applyPlan, randomize } from "../public/randomize.js"
 
@@ -352,7 +353,7 @@ describe.skipIf(!haveEmsdk || !haveSets)("runtime modules", () => {
     const pm = manOf("phz"), dm = manOf("dirt"), km = manOf("pluck")
     expect(compatProblems({ ...pm, synth: { ...pm.synth, stored: 9 } }, "private")[0]).toContain("numbers 9/130/130")
     expect(compatProblems({ ...km, synth: { ...km.synth, type_id: 139 } }, "private")[0]).toContain("numbers 18/139/138")
-    expect(compatProblems({ ...pm, name: "ZZZ" }, "private")).toContain("ZZZ is not an engine of tracker-ff 1.2.0")
+    expect(compatProblems({ ...pm, name: "ZZZ" }, "private")).toContain(`ZZZ is not an engine of ${firmware.label}`)
     expect(compatProblems({ ...dm, wasm_abi: "3.0" }, "public")).toEqual(["module ABI 3.0, this editor loads 1.x"])
   })
 })

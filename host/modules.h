@@ -10,3 +10,4 @@ bool ffmInsertsActive();
 bool ffmChainActive();               // an insert runs or the mixer is not Hard Clip
 void ffmChain(float* l, float* r);   // in place, a stereo 128 frame block, no-op with Hard Clip and no insert (the bus level chain, ffm_chain_buf)
 void ffmEngineChain(float* l, float* r);   // the mono engine block in l: delay, reverb and track mixers (the Mixer stage), then the inserts; both sides out
+void ffmService();   // main thread: call service() of every runtime engine that plays a part (the device does it every 50 ms), with the wave files of ffm_waves_load behind PLUG_EXT_FILES

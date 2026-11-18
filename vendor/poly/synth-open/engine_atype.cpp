@@ -122,6 +122,7 @@ const EngineDef kAtypeDef = {
     kMaxVoicesPerInstrument,
     &ot::audio::atype::engine,
     false,
+    false,   // poly-editor overlay: monoOut as the firmware's default (A-Type writes both sides), so the fields below can follow
     nullptr, // poly-editor overlay: no plugin instance (EngineDef::inst), so the two fields below can follow
     kFlagNotePriority, // poly-editor overlay: held notes decide which note sounds at Poly 1 (Priority parameter), see open_synth.cpp
     ot::audio::atype::kPriority,

@@ -27,11 +27,15 @@
 #include "fx.h"
 #include "open_engine.h"
 #include "ot/audio/synth_engine.h"
+#include "open_load.h"
+#include "wave_path.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 #include <emscripten/emscripten.h>
 
 namespace polysynth::open
@@ -49,7 +53,91 @@ namespace open = polysynth::open;
 // ---- the host table (plug_host): the host's own libm, so a module calls the very functions the linked-in engines call
 void* hostAlloc(uint32_t bytes, uint32_t) { return std::calloc(1, bytes ? bytes : 1); }
 uint32_t hostCycles() { return 0; }
-const void* hostQuery(uint32_t) { return nullptr; }
+
+// ---- PLUG_EXT_FILES (host level 2, ABI 1.4): the single cycle waves of ALCO's A File and B File. The editor has no card. The page (or the server) hands
+// the host the wave set it bundles (public/waves, ffm_waves_load below) and this service answers the plugin from that memory the way the firmware's
+// plug_synth.cpp answers it from /Waves: a flat list sorted by path (byte order), an index is the 1 based place in it (0 = none), a path is opened
+// as it is and, failing that, by its base name directly in the list (plug_files.h waveFlatName: a subfolder path of an old patch reaches the flat set).
+// Like the device it works only inside service() (gInService): called anywhere else it answers PLUG_FILES_E_CONTEXT.
+struct WaveFile
+{
+    char path[PLUG_FILES_PATH] = {};
+    std::vector<int16_t> pcm;
+};
+std::vector<WaveFile> gWaves;
+bool gInService = false;
+
+int fileFind(const char* path)
+{
+    int lo = 0, hi = int(gWaves.size()) - 1;
+    while (lo <= hi)
+    {
+        const int mid = (lo + hi) / 2;
+        const int c = std::strcmp(gWaves[size_t(mid)].path, path);
+        if (c == 0) return mid;
+        if (c < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+int32_t fileCopy(int at, uint32_t first, int16_t* dst, uint32_t max)
+{
+    const auto& w = gWaves[size_t(at)];
+    const uint32_t frames = uint32_t(w.pcm.size());
+    if (frames == 0 || frames > PLUG_FILES_FRAMES) return PLUG_FILES_E_LONG;
+    if (dst && first < frames) std::memcpy(dst, w.pcm.data() + first, sizeof(int16_t) * std::min(max, frames - first));
+    return int32_t(frames);
+}
+int32_t filesCount() { return gInService ? int32_t(gWaves.size()) : PLUG_FILES_E_CONTEXT; }
+int32_t filesName(uint32_t index, char* name, uint32_t cap)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    if (index >= gWaves.size()) return PLUG_FILES_E_NONE;
+    if (name && cap) std::snprintf(name, cap, "%s", gWaves[index].path);
+    return int32_t(std::strlen(gWaves[index].path));
+}
+int32_t filesRead(uint32_t index, uint32_t first, int16_t* dst, uint32_t max)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    return index < gWaves.size() ? fileCopy(int(index), first, dst, max) : PLUG_FILES_E_NONE;
+}
+int32_t filesWaveRef(uint32_t part, uint32_t param, char* path, uint32_t cap)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    if (!path || !cap || part > 2 || param > 0xFFFFu) return PLUG_FILES_E_NONE;
+    const int n = open::partWaveRef(int(part), int(param), path, cap);
+    return n < 0 ? PLUG_FILES_E_NONE : n;
+}
+int32_t filesReadPath(const char* path, uint32_t first, int16_t* dst, uint32_t max)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    if (!plug::wavePathOk(path)) return PLUG_FILES_E_NONE;
+    int at = fileFind(path);
+    if (at < 0)
+    {
+        const char* slash = std::strrchr(path, '/');
+        if (slash && plug::wavePathOk(slash + 1)) at = fileFind(slash + 1);
+    }
+    return at < 0 ? PLUG_FILES_E_NONE : fileCopy(at, first, dst, max);
+}
+int32_t filesNextPath(const char* path, char* out, uint32_t cap)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    if (!plug::wavePathOk(path) || !out || !cap) return PLUG_FILES_E_NONE;
+    for (const auto& w : gWaves)
+    {
+        if (std::strcmp(w.path, path) > 0)
+        {
+            std::snprintf(out, cap, "%s", w.path);
+            return int32_t(std::strlen(w.path));
+        }
+    }
+    return PLUG_FILES_E_NONE;
+}
+const plug_ext_files kFiles = { sizeof(plug_ext_files), filesCount, filesName, filesRead, filesWaveRef, filesReadPath, filesNextPath };
+
+// always answered (an empty list says "no wave"): a plugin asks once at init, before the page has handed over the set
+const void* hostQuery(uint32_t id) { return id == PLUG_EXT_FILES ? &kFiles : nullptr; }
 float fSin(float x) { return sinf(x); }
 float fCos(float x) { return cosf(x); }
 float fTan(float x) { return tanf(x); }
@@ -107,16 +195,22 @@ struct RuntimeEngine
 };
 
 // The engines this host lets arrive at run time, one slot each: the public numbers of engine_list.h (the shim's list keeps their entries)
-// and the definition of host/runtime_def.cpp, in the same order. PHZ and PLK are our own (closed source), JU6 is a public
+// and the definition of host/runtime_def.cpp, in the same order. PHZ, PLK and ALCO are our own (closed source), JU6 is a public
 // OpenTracker port: the loader does not tell them apart.
+// listed = false: an engine the firmware's engine_list.h has no entry for (ALCO 22 / 0x8E in tracker-ff 1.4.0, vendor/FIRMWARE.json "unlisted",
+// the numbers of its engines/engines.json row). ffm_attach_synth adds it to the firmware's run time engine list (open::engineListAdd, as the
+// device does for a plugin engine on the card), so the list, the .patch codec (engineIdForType, typeForEngineId) and the registry know it
+// exactly like a listed one.
 struct RuntimeSpec
 {
     const char* name;
     int typeId;
     int stored;
     int patchEngine;
+    bool listed;
 };
-constexpr RuntimeSpec kSpecs[] = { { "PHZ", 0x82, 8, 0x82 }, { "PLK", 0x8A, 18, 0x8A }, { "JU6", 0x81, 7, 0x81 } };
+constexpr RuntimeSpec kSpecs[] = { { "PHZ", 0x82, 8, 0x82, true }, { "PLK", 0x8A, 18, 0x8A, true }, { "JU6", 0x81, 7, 0x81, true },
+                                   { "ALCO", 0x8E, 22, 0x8E, false } };
 constexpr int kRuntimeEngines = sizeof(kSpecs) / sizeof(kSpecs[0]);
 RuntimeEngine gEngines[kRuntimeEngines];
 bool gListFrozen = false;
@@ -127,7 +221,7 @@ ISynthEngine* engineAt()
 {
     return gEngines[I].def && gEngines[I].adapter.x ? &gEngines[I].adapter : nullptr;
 }
-ISynthEngine* (*const kEngineFns[kRuntimeEngines])() = { engineAt<0>, engineAt<1>, engineAt<2> };
+ISynthEngine* (*const kEngineFns[kRuntimeEngines])() = { engineAt<0>, engineAt<1>, engineAt<2>, engineAt<3> };
 
 // PLUG_FMT_* -> open::Fmt. The numbers are frozen for the plugin ABI (0 .. 14 as the shim's, 15 = PLUG_FMT_UNIT), the shim of
 // tracker-ff 1.1.0 puts kUnit after PERC's two formats, so 15 is mapped by name.
@@ -253,6 +347,27 @@ void freeSlot(Slot& s)
 }
 } // namespace
 
+// What the device's synthService() does for every part: service() of the engine that plays it, with the part's stored values. A service call reads at most
+// one file (ALCO), so it runs until it has nothing more to say. Main thread only (the wasm host has one).
+void ffmService()
+{
+    for (int part = 0; part < 3; part++)
+    {
+        const float* values = nullptr;
+        int count = 0;
+        const open::EngineDef* d = open::partPatch(part, &values, &count);
+        if (!d || !values) continue;
+        for (RuntimeEngine& e : gEngines)
+        {
+            const plug_ext_synth* x = e.adapter.x;
+            if (e.def != d || !x || !PLUG_HAS(x, plug_ext_synth, service) || !x->service) continue;
+            gInService = true;
+            for (int i = 0; i < 8 && x->service(uint32_t(part), values, uint32_t(count)); i++) {}
+            gInService = false;
+        }
+    }
+}
+
 #ifdef FFM_RUNTIME
 // The placeholder definitions of runtime_def.cpp, filled by ffm_attach_synth (defined there without const), same order as kSpecs
 polysynth::open::EngineDef& runtimeDef(int slot);
@@ -264,6 +379,36 @@ EMSCRIPTEN_KEEPALIVE const plug_host* ffm_host() { return &kHost; }
 EMSCRIPTEN_KEEPALIVE uint32_t ffm_abi() { return (PLUG_ABI_MAJOR << 16) | PLUG_ABI_MINOR; }
 EMSCRIPTEN_KEEPALIVE uint32_t ffm_wasm_abi() { return PLUG_WASM_ABI; }
 EMSCRIPTEN_KEEPALIVE uint32_t ffm_host_level() { return PLUG_HOST_LEVEL; }
+
+// The wave set behind PLUG_EXT_FILES (public/waves.js buildWaveBlob): u32 count, then per file PLUG_FILES_PATH bytes of path (NUL padded), u32 frames and the
+// frames as int16, all little endian. Replaces the set. Returns the file count, or -1 for a blob that does not parse, a path wavePathOk refuses or a file
+// longer than PLUG_FILES_FRAMES (the host keeps its old set then). The list is sorted by path here, whatever order the blob has.
+EMSCRIPTEN_KEEPALIVE int ffm_waves_load(const uint8_t* b, uint32_t n)
+{
+    std::vector<WaveFile> set;
+    uint32_t count = 0, at = 4;
+    if (!b || n < 4) return -1;
+    std::memcpy(&count, b, 4);
+    if (count > PLUG_FILES_MAX) return -1;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint32_t frames = 0;
+        if (at + PLUG_FILES_PATH + 4 > n) return -1;
+        WaveFile w;
+        std::memcpy(w.path, b + at, PLUG_FILES_PATH);
+        w.path[PLUG_FILES_PATH - 1] = 0;
+        std::memcpy(&frames, b + at + PLUG_FILES_PATH, 4);
+        at += PLUG_FILES_PATH + 4;
+        if (!plug::wavePathOk(w.path) || frames == 0 || frames > PLUG_FILES_FRAMES || at + 2 * frames > n) return -1;
+        w.pcm.resize(frames);
+        std::memcpy(w.pcm.data(), b + at, 2 * frames);
+        at += 2 * frames;
+        set.push_back(std::move(w));
+    }
+    std::sort(set.begin(), set.end(), [](const WaveFile& a, const WaveFile& c) { return std::strcmp(a.path, c.path) < 0; });
+    gWaves = std::move(set);
+    return int(gWaves.size());
+}
 
 // 0 ok, else an error code (ffmod.js has the texts): 1 list in use, 2 not a synth, 3 no extension, 4 layout, 5 numbers, 6 too many
 // params, 7 a format this host lacks, 8 no slot for the engine, 9 the engine is attached already
@@ -277,7 +422,7 @@ EMSCRIPTEN_KEEPALIVE int ffm_attach_synth(const plug_desc* d)
     if (gListFrozen) return 1;
     if (!d || d->struct_size < offsetof(plug_desc, query) + sizeof(d->query) || d->kind != PLUG_KIND_SYNTH) return 2;
     const auto* x = d->query ? static_cast<const plug_ext_synth*>(d->query(PLUG_EXT_SYNTH)) : nullptr;
-    if (!x || x->struct_size < sizeof(plug_ext_synth)) return 3;
+    if (!x || x->struct_size < offsetof(plug_ext_synth, service)) return 3;   // an ABI 1.1 engine ends before service (ABI 1.4), as the firmware's kSynthExt11
     if (x->layout != PLUG_SYNTH_LAYOUT(sizeof(SynthVoice), sizeof(SynthParams), sizeof(SynthNote), sizeof(SynthSlotScratch))) return 4;
     int slot = -1;
     for (int i = 0; i < kRuntimeEngines; i++)
@@ -318,6 +463,13 @@ EMSCRIPTEN_KEEPALIVE int ffm_attach_synth(const plug_desc* d)
     def.maxVoices = int(x->max_voices);
     def.slotFx = (x->flags & PLUG_SYNTH_SLOT_FX) != 0;
     def.engine = kEngineFns[slot];
+    if (!sp.listed && !open::engineListAdd(&def, sp.stored, sp.patchEngine))
+    {   // the list is in use already (a request ran before the attach) or a number is taken: leave the slot as it was
+        def.engine = nullptr;
+        e.adapter.x = nullptr;
+        e.def = nullptr;
+        return 1;
+    }
     if (x->work_bytes && x->set_work) x->set_work(std::calloc(1, x->work_bytes), x->work_bytes);
     return 0;
 #endif

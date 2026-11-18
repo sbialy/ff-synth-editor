@@ -12,6 +12,7 @@ import { missingPrivateSource, buildWasm, outDir, EMSDK } from "../scripts/build
 import { startServer } from "../server/index"
 import { FRAME_BYTES } from "../server/live"
 import { WasmHost } from "../server/wasm-host"
+import { firmware } from "../server/firmware"
 import { HostClient, HostError } from "../server/host"
 import { ensureBuilt, havePrivate, newHost, testPrivate } from "./helpers"
 
@@ -28,25 +29,27 @@ afterAll(() => {
 })
 
 describe("without the runtime modules", () => {
-  test.skipIf(havePrivate("PHZ", "PLK"))("neither engine is offered and a request says its module is not installed", async () => {
+  test.skipIf(havePrivate("PHZ", "PLK", "ALCO"))("no private engine is offered and a request says its module is not installed", async () => {
     const e = await host.request({ cmd: "engines" })
     const names = e.engines.map((x: any) => x.name)
-    for (const n of ["PHZ", "PLK"]) if (!havePrivate(n)) expect(names).not.toContain(n)
+    for (const n of ["PHZ", "PLK", "ALCO"]) if (!havePrivate(n)) expect(names).not.toContain(n)
     if (!havePrivate("PHZ")) await expect(host.request({ cmd: "meta", engine: "PHZ" })).rejects.toBeInstanceOf(HostError)
     if (!havePrivate("PHZ")) await expect(host.request({ cmd: "meta", engine: "PHZ" })).rejects.toThrow(/not available in this build/)
   })
 })
 
 describe("with the runtime modules", () => {
-  testPrivate("PHZ", "PLK")("the merged engine list is the firmware's: ... CHIP PHZ PLK then the OpenTracker 3.x engines", async () => {
+  testPrivate("PHZ", "PLK", "ALCO")("the merged engine list is the firmware's: ... CHIP PHZ PLK ALCO then the OpenTracker 3.x engines", async () => {
     const e = await host.request({ cmd: "engines" })
-    expect(e.engines.map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])
+    expect(e.engines.map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])
     const raw = await host.request({ cmd: "firmware" })
-    expect(raw.engines.map((x: any) => x.name).sort()).toEqual(e.engines.map((x: any) => x.name).sort()) // (the raw tables are in engine_list.h order)
+    // the raw tables are engine_list.h's (in its order), ALCO has no line there: the device adds it to the run time list from its .plg (FIRMWARE.json unlisted)
+    expect([...raw.engines.map((x: any) => x.name), ...firmware.unlisted.map((u) => u.name)].sort()).toEqual(e.engines.map((x: any) => x.name).sort())
+    expect(e.engines.find((x: any) => x.name === "ALCO")).toMatchObject({ engineId: 0x8e, stored: 22, group: "alco", maxVoices: 4 })
   })
 
-  testPrivate("PHZ", "PLK")("render, describe, knob, save and load of PHZ and PLK, through real files", async () => {
-    for (const engine of ["PHZ", "PLK"]) {
+  testPrivate("PHZ", "PLK", "ALCO")("render, describe, knob, save and load of PHZ, PLK and ALCO, through real files", async () => {
+    for (const engine of ["PHZ", "PLK", "ALCO"]) {
       const m = await host.request({ cmd: "meta", engine })
       const out = join(tmp, `${engine}.wav`)
       const r = await host.request({ cmd: "render", engine, patch: m.init, note: 60, velocity: 100, seconds: 0.5, hold: 0.3, out })
@@ -129,16 +132,16 @@ describe("with the runtime modules", () => {
 })
 
 // dev only: the same engines linked into the wasm host, compiled from the unpublished source (POLY_PRIVATE_SOURCE=1 scripts/vendor.sh)
-const haveLinked = havePrivate("PHZ", "PLK") && missingPrivateSource().length === 0 && existsSync(join(EMSDK, "upstream/emscripten/em++"))
+const haveLinked = havePrivate("PHZ", "PLK", "ALCO") && missingPrivateSource().length === 0 && existsSync(join(EMSDK, "upstream/emscripten/em++"))
 describe("against the linked reference", () => {
-  test.skipIf(!haveLinked)("PHZ and PLK as runtime modules render and stream bit identical to the same engines linked in", async () => {
+  test.skipIf(!haveLinked)("PHZ, PLK and ALCO as runtime modules render and stream bit identical to the same engines linked in", async () => {
     await buildWasm("linked")
     const linked = await (await import(join(outDir("linked"), "poly.mjs"))).default()
     const ask = (o: object) => JSON.parse(linked.UTF8ToString(linked.ccall("ph_request", "number", ["string"], [JSON.stringify(o)])))
     let seed = 7
     const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296)
     let compared = 0
-    for (const engine of ["PHZ", "PLK"]) {
+    for (const engine of ["PHZ", "PLK", "ALCO"]) {
       const m = await host.request({ cmd: "meta", engine })
       expect(JSON.stringify(ask({ cmd: "meta", engine }))).toBe(JSON.stringify(m)) // the module's metadata is the linked engine's
       for (let k = 0; k < 8; k++) {
@@ -150,9 +153,9 @@ describe("against the linked reference", () => {
         compared++
       }
     }
-    expect(compared).toBe(16)
+    expect(compared).toBe(24)
     // a fresh module host streams the same blocks as a fresh linked host
     const w = await WasmHost.open()
-    expect(w?.engines).toEqual(["PHZ", "PLK"])
+    expect(w?.engines.slice().sort()).toEqual(["ALCO", "PHZ", "PLK"])
   }, 600_000)
 })

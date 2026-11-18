@@ -44,7 +44,7 @@ test("the host lists the ten engines with the firmware voice caps, grouped as Op
     expect(x.display).toBe(OT3_DISPLAY[x.name])
     expect(x.params).toBe(OT3_PARAM_COUNTS[x.name])
     expect(x.engineId).toBeGreaterThanOrEqual(0x80)
-    expect(x.maxVoices).toBe(x.name === "TTYPE" ? 1 : 4) // the firmware's cap (EngineDef::maxVoices)
+    expect(x.maxVoices).toBe(x.name === "TTYPE" ? 1 : 4) // the firmware's cap: a plugin declares max_voices 1..4 (plug_abi.h)
     expect(x.editorMaxVoices).toBe(x.name === "TTYPE" ? 1 : 8)
   }
 })
@@ -69,7 +69,7 @@ test("every engine shows its own params, sections, enum names and value text", a
   }
   // spot checks against the module descriptors
   expect(metas.JU6.params.map((p: any) => p.name).slice(0, 4)).toEqual(["Saw", "Pulse", "PW", "PWM"])
-  expect(metas.JU6.sections.map((s: any) => s.shortName)).toEqual(["DCO", "VCF", "VCA", "ENV", "LFO", "Chorus"]) // the firmware engine_ju6.cpp, not the module descriptor ("CHO")
+  expect(metas.JU6.sections.map((s: any) => s.shortName)).toEqual(["DCO", "VCF", "VCA", "ENV", "LFO", "Chorus", "CHORD"]) // the firmware engine_ju6.cpp, not the module descriptor ("CHO"), 1.4.0 adds the Chord section last
   expect(metas.FM4.params[0].name).toBe("Algorithm")
   expect(metas.FM4.sections.map((s: any) => s.name)).toEqual(["Global", "LFO", "Operator 1", "Operator 2", "Operator 3", "Operator 4"])
   expect(metas.ATYPE.params[0].names).toEqual(["32'", "16'", "8'", "4'"])
@@ -288,7 +288,7 @@ test("a saved patch sounds the same as the patch in memory", async () => {
   }
 }, 60_000)
 
-test("the ten module engines are the OT3 list and all of them, Hand-Type included, are in the firmware release image (tracker-ff 1.2.0)", () => {
+test("the ten module engines are the OT3 list and all of them, Hand-Type included, are in the firmware release image (tracker-ff 1.4.0)", () => {
   expect(Object.keys(OT3_MODULES)).toEqual([...OT3_ENGINES])
   for (const name of OT3_ENGINES) expect(FIRMWARE_ENGINES.includes(name)).toBe(true)
 })

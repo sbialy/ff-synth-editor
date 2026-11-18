@@ -31,12 +31,15 @@
 // does not pace: it renders one block per {"cmd":"live.pull","blocks":n} line (tests).
 //
 // Patch JSON: {"engine":"ACD","values":[float|null,..],"macros":[{"name":..,"bipolar":..,"targets":[{"param":..,"amount":..}]}x8],
-//              "extra":{"hasNames":bool,"hex":".."}}   (extra = the raw file fields the codec keeps for a byte exact save)
+//              "macroMode":0|1,"extra":{"hasNames":bool,"hex":".."}}   (extra = the raw file fields the codec keeps for a byte exact save,
+//              macroMode = field 100 of tracker-ff 1.4.0: 0 Add, the depth adds to the base and clamps, 1 Scale, it scales to the headroom.
+//              Absent in a file = Add, a new patch is Scale, absent in the JSON keeps what the patch had)
 //
 // Build: see scripts/build.ts (x86_64 under Rosetta: tiny::optional of the firmware headers has no arm64 support).
 #include "json.h"
 #include "open_load.h"
 #include "open_patch.h"
+#include "wave_path.h"
 #include "PolySynth/FileSystem.h"
 #include "PolySynth/Instrument.h"
 #include "PolySynth/MidiSource.h"
@@ -69,6 +72,10 @@
 #else
 #include <emscripten/emscripten.h>
 #include "modules.h"
+#define FFM_SERVICE() ffmService()   // the files service of the runtime engines (host/modules.cpp): what the device does every 50 ms on the main thread
+#endif
+#ifndef FFM_SERVICE
+#define FFM_SERVICE() ((void)0)
 #endif
 
 namespace polysynth
@@ -208,9 +215,11 @@ const Ot3Name kOt3Names[] = { { 0x80, "FM4" },    { 0x81, "JU6" },    { 0xA2, "D
 constexpr int kPhzTypeId = 0x82;
 constexpr int kPluckTypeId = 0x8A;
 constexpr int kChipTypeId = int(polysynth::InstrumentTypeId::kChiptuneSynth);
+// ALCO ("alco", a two oscillator algorithm synth, tracker-ff 1.4.0): not in engine_list.h, the wasm host adds it to the run time list
+constexpr int kAlcoTypeId = 0x8E;
 const char* groupOf(int typeId, bool ot3)
 {
-    return ot3 ? "ot3" : typeId == kPhzTypeId ? "phz" : typeId == kPluckTypeId ? "plk" : typeId == kChipTypeId ? "polyend-oss" : "polyend";
+    return ot3 ? "ot3" : typeId == kPhzTypeId ? "phz" : typeId == kPluckTypeId ? "plk" : typeId == kAlcoTypeId ? "alco" : typeId == kChipTypeId ? "polyend-oss" : "polyend";
 }
 const char* displayOf(const char* name, int typeId, const char* ot3Display)
 {
@@ -249,6 +258,13 @@ const std::vector<int>& engineTypes()
                 v.push_back(n.typeId);
             }
         }
+        // the engines of the run time list that engine_list.h has no entry for (open::engineListAdd: ALCO, which the wasm host adds at attach,
+        // host/modules.cpp), in their stored order after the rest
+        for (int i = 0; i < open::engineCount(); i++)
+        {
+            const auto& r = open::engineAt(i);
+            if (r.def && std::find(v.begin(), v.end(), r.def->typeId) == v.end()) v.push_back(r.def->typeId);
+        }
         // an engine that arrives at run time (the wasm host, host/modules.cpp) is listed only once it is attached
         std::erase_if(v, [](int t) { const auto* d = open::engineDefForType(t); return !d || !d->engine; });
         return v;
@@ -256,12 +272,22 @@ const std::vector<int>& engineTypes()
     return t;
 }
 
-// Voices per instrument the editor honours. The firmware's cap is EngineDef::maxVoices (4, and 1 for PERC and T-Type, whose kit lives in the
-// slot scratch: a second voice would only take it over). Above it (up to open::kEditorMaxVoices, 5 to 8) is an editor-only preview, strict
-// ("Strict (match my Tracker)") holds the setting to the firmware's cap. A one voice engine is one voice either way.
+// The firmware's own voice cap of an engine on the Tracker's sequencer and its Instrument Parameters page (pageVoiceCap of open_load.h at the
+// default pool of 4): 4 for every engine, built-in (EngineDef::maxVoices 8, the voice records the Synth play page needs) or plugin (.plg
+// max_voices 1..4, plug_abi.h), an engine that declares fewer keeps its number (PERC and T-Type 1). Only the Synth play page (a pool of 16)
+// gives a part 8, the editor has no such page. A stored 5 to 8 (a 1.4.0 test build) is clamped on read, as Synth.cpp does.
+int firmwareMaxVoices(const open::EngineDef* def)
+{
+    if (!def) return 1;
+    return std::min(def->maxVoices, open::kDefaultVoiceBudget);
+}
+
+// Voices per instrument the editor honours. Above the firmware's cap (firmwareMaxVoices) up to open::kEditorMaxVoices (8) is an editor-only
+// preview, strict ("Strict (match my Tracker)") holds the setting to the firmware's cap. A one voice engine (PERC, T-Type: the kit lives in the
+// slot scratch, a second voice would only take it over) is one voice either way.
 int voicesFor(const open::EngineDef* def, int wanted, bool strict)
 {
-    const int cap = !def ? 1 : def->maxVoices <= 1 ? 1 : strict ? def->maxVoices : open::kEditorMaxVoices;
+    const int cap = !def ? 1 : def->maxVoices <= 1 ? 1 : strict ? firmwareMaxVoices(def) : open::kEditorMaxVoices;
     return std::clamp(wanted, 1, cap);
 }
 
@@ -559,7 +585,20 @@ std::string Host::patchToJson(const open::PatchData& d, const open::EngineDef* d
         macros.raw(Obj().str("name", src.name).boolean("bipolar", src.bipolar).raw("targets", targets.done()).done());
     }
     const std::string extra = Obj().boolean("hasNames", d.extra.hasNames).str("hex", hexOf(d.extra.bytes, d.extra.len)).done();
-    return Obj().str("engine", def->name).raw("values", values.done()).raw("macros", macros.done()).raw("extra", extra).done();
+    // field 101, the wave file references: only when the patch has some, so a patch without any reads as it did before
+    Arr waves;
+    for (int i = 0; i < d.waves.n; i++)
+    {
+        const auto& r = d.waves.ref[i];
+        waves.raw(Obj().num("param", r.param).str("path", r.path).num("index", r.index).done());
+    }
+    Obj o;
+    o.str("engine", def->name).raw("values", values.done()).raw("macros", macros.done()).num("macroMode", d.macroMode).raw("extra", extra);
+    if (d.waves.n)
+    {
+        o.raw("waves", waves.done());
+    }
+    return o.done();
 }
 
 void Host::jsonToData(const Json& j, open::PatchData& d)
@@ -591,6 +630,28 @@ void Host::jsonToData(const Json& j, open::PatchData& d)
                 }
                 dst.count = int8_t(n);
             }
+        }
+    }
+    if (const Json* mm = j.get("macroMode"); mm && mm->isNum())
+    {
+        d.macroMode = mm->n == open::kMacroModeScale ? open::kMacroModeScale : open::kMacroModeAdd; // unknown modes read as Add, as the codec does
+    }
+    if (const Json* ws = j.get("waves"); ws && ws->isArr())
+    {
+        // field 101: what the codec would keep (wavePathOk, one reference per parameter, kWaveRefs of them), nothing else is written
+        d.waves = open::WaveRefs{};
+        for (const Json& w : ws->a)
+        {
+            const int param = int(w.num("param", -1));
+            const std::string path = w.str("path");
+            if (param < 0 || param >= open::kMaxParams || d.waves.n >= open::kWaveRefs || d.waves.find(param) >= 0 || !plug::wavePathOk(path.c_str()))
+            {
+                continue;
+            }
+            auto& r = d.waves.ref[d.waves.n++];
+            r.param = int16_t(param);
+            r.index = int16_t(std::clamp(int(w.num("index", 0)), 0, 32767));
+            std::snprintf(r.path, sizeof(r.path), "%s", path.c_str());
         }
     }
     if (const Json* ex = j.get("extra"); ex && ex->isObj())
@@ -674,11 +735,15 @@ std::string Host::cmdEngines()
 #define SYNTH_ENGINE(NAME, STORED, TYPE_ID, ...) if (int(TYPE_ID) == d->typeId) stored = STORED;
 #include "engine_list.h"
 #undef SYNTH_ENGINE
-        // maxVoices is the firmware's cap (EngineDef::maxVoices), editorMaxVoices what the editor can render (open::kEditorMaxVoices)
+        for (int i = 0; stored < 0 && i < open::engineCount(); i++) // an engine engine_list.h does not list: its run time list entry
+        {
+            if (open::engineAt(i).def == d) stored = open::engineAt(i).stored;
+        }
+        // maxVoices is the firmware's cap (firmwareMaxVoices), editorMaxVoices what the editor can render (open::kEditorMaxVoices)
         Obj e;
         e.str("name", d->name).str("display", displayOf(d->name, d->typeId, ot ? ot->display : nullptr)).str("group", groupOf(d->typeId, ot != nullptr))
           .num("typeId", d->typeId).num("engineId", open::engineIdForType(d->typeId)).num("stored", stored)
-          .num("params", d->paramCount).num("sections", d->sectionCount).num("maxVoices", d->maxVoices)
+          .num("params", d->paramCount).num("sections", d->sectionCount).num("maxVoices", firmwareMaxVoices(d))
           .num("editorMaxVoices", d->maxVoices <= 1 ? 1 : open::kEditorMaxVoices).num("volumeParam", d->volumeParam);
         es.raw(e.done());
     }
@@ -800,7 +865,7 @@ std::string Host::cmdMeta(const Json& req)
     open::PatchData d;
     patch->exportData(d);
     return Obj().boolean("ok", true).str("engine", def->name).num("typeId", def->typeId).num("engineId", open::engineIdForType(def->typeId))
-      .num("maxVoices", def->maxVoices).num("volumeParam", def->volumeParam)
+      .num("maxVoices", firmwareMaxVoices(def)).num("volumeParam", def->volumeParam)
       .raw("sections", sections.done()).raw("params", params.done()).raw("macros", macros.done())
       .raw("init", patchToJson(d, def)).done();
 }
@@ -1174,6 +1239,7 @@ std::string Host::cmdRender(const Json& req)
     inst->setMidiChannel(0);
     std::shared_ptr<Instrument> arr[1] = { inst };
     rs->setup(std::span<std::shared_ptr<Instrument>>(arr, 1), {}, nullptr, [] { return tiny::optional<float>(120.0f); });
+    FFM_SERVICE(); // an engine that plays wave files reads them now, before the first note
 
     constexpr int kBlock = 128;
     const size_t frames = size_t(std::llround(seconds * kEngineRate));
@@ -1269,6 +1335,7 @@ std::string Host::cmdLive(const std::string& cmd, const Json& req)
         open::setVoiceBudget(open::kMaxVoiceBudget); // the pool default is 4, the editor lets 8 voices sound
         live.patch = patch;
         live.def = def;
+        FFM_SERVICE();
         return Obj().boolean("ok", true).str("engine", def->name).num("params", patch->paramCount()).done();
     }
     if (cmd == "live.close")
@@ -1353,6 +1420,7 @@ std::string Host::cmdLive(const std::string& cmd, const Json& req)
         {
             live.patch->setParamValue(id, float(req.num("value", 0)), Patch::ParamChangeSource::kKnob);
         }
+        FFM_SERVICE();
     }
     else if (cmd == "live.macro")
     {
@@ -1375,6 +1443,7 @@ std::string Host::cmdLive(const std::string& cmd, const Json& req)
         jsonToData(*pj, *d);
         live.patch->importData(*d);
         applyMacros(*live.patch, req);
+        FFM_SERVICE();
     }
     else if (cmd == "live.panic")
     {

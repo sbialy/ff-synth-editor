@@ -7,6 +7,7 @@
 #include "open_patch.h"
 #include "open_load.h"
 #include "open_fileops.h"
+#include "wave_path.h"
 
 #include "PolySynth/PatchStore.h"
 #include "PolySynth/sdk/InstrumentType.h"
@@ -35,6 +36,7 @@
 // leave the device on the bootloader's "100" (f563f27). synth-open/tools/check_static_init.py checks the linked image for it.
 #define OPEN_EXTERNAL_RAM __attribute__((section(".noinit.$EXTERNAL_RAM")))
 #include "interruptsControl.h"
+#include "log.h"
 #define OPEN_LOCK_AUDIO()   DISABLE_AUDIO_INTERRUPTS()
 #define OPEN_UNLOCK_AUDIO() ENABLE_AUDIO_INTERRUPTS()
 #endif
@@ -48,6 +50,58 @@ using open::kVelocityMacro;
 
 namespace
 {
+
+// What a wave file parameter shows, never a number: the file's base name without ".wav", a name over kWaveLabel characters (the value column of the
+// parameter list is 24 bytes with its NUL, the longest AKWF-FREE name is 20) cut in the middle as head + "~" + tail, so the distinguishing number at the
+// end stays visible. The path in force (OpenPatch::waveRef, read from the patch, no card access) wins because it is what the engine plays, else the
+// entry of the list the host holds for the engine (value - 1). The list is built once per session (the engine's first read does it at the latest),
+// after that this is a lookup in SDRAM: turning the encoder reads no card.
+//   - a stored path that is not on the card (the engine plays its sine): "? " and the stored name, so the patch still says which wave it wants
+//   - value 0 and no path: "Sine", what ALCO plays for no file
+//   - an index past the end of the list (a card with fewer files): "Missing", the engine plays its sine
+constexpr size_t kWaveLabel = 20;
+std::string cutName(const char* base, size_t n, size_t limit)
+{
+    if (n <= limit)
+    {
+        return std::string(base, n);
+    }
+    constexpr size_t kTail = 10;
+    std::string cut(base, limit - kTail - 1);
+    cut += '~';
+    cut.append(base + n - kTail, kTail);
+    return cut;
+}
+
+std::string waveLabel(const Patch& patch, int param, float v)
+{
+    char path[open::kWavePath];
+    const int u = int(std::lround(v));
+    const bool stored = static_cast<const open::OpenPatch&>(patch).waveRef(param, path, sizeof(path)) > 0;
+    if (!stored)
+    {
+        if (u <= 0)
+        {
+            return "Sine";
+        }
+        if (!open::waveListName(u - 1, path, sizeof(path)))
+        {
+            return "Missing";
+        }
+    }
+    const char* base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t n = strlen(base);
+    if (n > 4 && base[n - 4] == '.' && (base[n - 3] | 0x20) == 'w' && (base[n - 2] | 0x20) == 'a' && (base[n - 1] | 0x20) == 'v')
+    {
+        n -= 4;
+    }
+    if (stored && !open::waveListHas(path))
+    {
+        return "? " + cutName(base, n, kWaveLabel - 2);
+    }
+    return cutName(base, n, kWaveLabel);
+}
 
 std::string formatValue(const ParamDef& d, float v)
 {
@@ -191,7 +245,15 @@ void fillFromDef(InstrumentType* type, const EngineDef& def)
             p.maxValue = d.max;
             p.isEnum = d.fmt == open::Fmt::kEnum;
             p.editCurve = static_cast<Meta::Param::Curve>(d.curve);
-            p.valueFormatter = [&d](const Patch&, float v) { return formatValue(d, v); };
+            if (open::waveFileShape(d))
+            {
+                // a wave file parameter shows a word or the file's name, never its number (a 16 byte capture stays in the std::function)
+                p.valueFormatter = [&d, &def](const Patch& patch, float v) { return waveLabel(patch, int(&d - def.params), v); };
+            }
+            else
+            {
+                p.valueFormatter = [&d](const Patch&, float v) { return formatValue(d, v); };
+            }
         }
         metadata.layoutFlat.sections.reserve(def.sectionCount); // exact sizes: no doubling steps that leave holes in the heap
         for (int s = 0; s < def.sectionCount; s++)
@@ -274,11 +336,11 @@ constexpr Builtin kBuiltin[] = {
 };
 constexpr int kBuiltinCount = int(sizeof(kBuiltin) / sizeof(kBuiltin[0]));
 // The plugin engines of the list (plug_synth.cpp synthBoot, installed or not): each has its own stored number, so the stored number space
-// bounds them (249), nothing else. Their tables are in the SDRAM: about 0.1 KB each here (list entries, registry entry, name).
+// bounds them (250), nothing else. Their tables are in the SDRAM: about 0.1 KB each here (list entries, registry entry, name).
 constexpr int kPlugMax = open::kPlugStoredLast - open::kPlugStoredFirst + 1;
 // Any plugin engine number (open::kPlugStoredFirst..kPlugStoredLast) that is not in the list is "missing": one placeholder for all
 // of them (type open::kMissingTypeId), the project keeps the number, the name comes from the names this firmware has seen.
-// 0 to 6 are Polyend's (always built in when they exist in this firmware family), DIRT (5) never had an open engine.
+// 0 to 4 are Polyend's (always built in when they exist in this firmware family), DIRT (5) never had an open engine, CHIP (6) is a plugin.
 // Remembered plugin engine names, one per stored number (name[0] 0: none). Every number has its place, so none is ever refused.
 struct EngineName
 {
@@ -293,6 +355,7 @@ void namesClear()
     if (!gNamesClear)
     {
         std::memset(gNames, 0, sizeof(gNames));
+        std::memcpy(gNames[6 - open::kPlugStoredFirst].name, "CHIP", 5);   // CHIP is a plugin but always was number 6: a card without chip.plg says "Missing: CHIP"
         gNamesClear = true;
     }
 }
@@ -349,7 +412,7 @@ bool open::engineListAdd(const EngineDef* def, int stored, int patchEngine)
 {
     if (gCount || gPlugCount >= kPlugMax || stored < kPlugStoredFirst || stored > kPlugStoredLast)
     {
-        return false; // the list is in use (the synth started), full, or not a plugin number (each has its own, so 249 never fill up)
+        return false; // the list is in use (the synth started), full, or not a plugin number (each has its own, so 250 never fill up)
     }
     for (int i = 0; i < kBuiltinCount + gPlugCount; i++) // its numbers must be its own
     {
@@ -496,7 +559,7 @@ int open::typeForEngineId(int engine)
         }
     }
     // a plugin engine id this build has not got: the missing placeholder's (a part on it keeps its slot 0 backup on an engine change)
-    return engine >= kPlugPatchFirst && engine <= kPlugPatchLast ? kMissingTypeId : -1;
+    return (engine >= kPlugPatchFirst && engine <= kPlugPatchLast) || engine == kPlugPatchChip ? kMissingTypeId : -1;
 }
 
 // Every engine of the list and every missing placeholder into the registry (InstrumentTypeRegistry::registerInstrumentTypes)
@@ -556,7 +619,7 @@ void patchBankExportLocked(const OpenPatch& p, PatchData& out);            // lo
 void patchBankValuesReplaced(const OpenPatch& p);                          // locked: an import replaced the values, no shadow is left
 void patchBankPublish(int part, const OpenPatch& p, const PatchData& saved); // takes the lock: the row of the open slot is what was saved
 
-// The pool of OpenPatch objects (3,036 B each on the MK66), in the SDRAM. A part holds one live patch, a new one is made before the old is
+// The pool of OpenPatch objects (3,520 B a slot on the MK66), in the SDRAM. A part holds one live patch, a new one is made before the old is
 // freed (engine change, init) and the Synth keeps a few spare references, so 5 is enough. Main thread only, like every create and free of a
 // patch. A full pool falls back to the heap, as before.
 namespace
@@ -616,6 +679,7 @@ OpenPatch::OpenPatch(int typeId, const InstrumentType* type)
     {
         macroCC[m] = metadata.macros[m].bipolar ? 63 : 0;
     }
+    rebuildOwn();
 }
 
 Patch::optional_paramvalue_t OpenPatch::getParamValue(int id) const
@@ -661,6 +725,49 @@ void OpenPatch::setParamValue(int id, optional_paramvalue_t value, ParamChangeSo
     const float v = value.has_value() ? *value : p.defaultValue.value_or(0.0f);
     patchBankBeforeEdit(this); // the caller holds the audio lock: the edit lands on the edited values, never on the ones of an FX slot
     values[id] = std::clamp(v, float(p.minValue), float(p.maxValue));
+    if (waves.n)
+    {
+        // The user picked another value (encoder, a reset, a random patch): the path stored for the old one is out of date and is dropped, so the
+        // file the value names plays and the next save writes no field 101 for it. The same value again keeps the path.
+        const int k = waves.find(id);
+        if (k >= 0 && std::lround(values[id]) != waves.ref[k].index)
+        {
+            for (int i = k; i + 1 < waves.n; i++)
+            {
+                waves.ref[i] = waves.ref[i + 1];
+            }
+            waves.ref[--waves.n] = WaveRef{};
+        }
+    }
+    effSer++;
+}
+
+int OpenPatch::waveRef(int param, char* out, size_t cap) const
+{
+    const int k = inRange(param) ? waves.find(param) : -1;
+    if (k < 0 || std::lround(values[param]) != waves.ref[k].index || !cap)
+    {
+        return -1;
+    }
+    std::snprintf(out, cap, "%s", waves.ref[k].path);
+    return int(std::strlen(waves.ref[k].path));
+}
+
+bool OpenPatch::setWaveRef(int param, const char* path)
+{
+    int k = inRange(param) ? waves.find(param) : -1;
+    if (!inRange(param) || !plug::wavePathOk(path) || (k < 0 && waves.n >= kWaveRefs))
+    {
+        return false;
+    }
+    if (k < 0)
+    {
+        k = waves.n++;
+    }
+    waves.ref[k].param = int16_t(param);
+    waves.ref[k].index = int16_t(std::clamp(std::lround(values[param]), 0L, 32767L));
+    std::snprintf(waves.ref[k].path, sizeof(waves.ref[k].path), "%s", path);
+    return true;
 }
 
 Patch::optional_paramvalue_t OpenPatch::getMacroValue(int id) const
@@ -674,6 +781,7 @@ void OpenPatch::setMacroValue(int id, optional_paramvalue_t value, tiny_optional
     if (validMacro(id) && value.has_value())
     {
         macroCC[id] = uint8_t(std::clamp(std::lround(*value * 127.0f / kMaxMacroValue), 0L, 127L));
+        effSer++;
     }
 }
 
@@ -683,6 +791,7 @@ void OpenPatch::setMacroModifier(int macroId, int idx, tiny_optional<int> paramI
     {
         return;
     }
+    patchBankBeforeEdit(this); // the caller holds the audio lock: the edit lands on the open slot, which the render path reads again
     auto& mods = metadata.macros[macroId].modifiers;
     if (!paramId.has_value())
     {
@@ -699,15 +808,18 @@ void OpenPatch::setMacroModifier(int macroId, int idx, tiny_optional<int> paramI
     {
         mods.push_back({ *paramId, 0.0f });
     }
+    rebuildOwn();
 }
 
 void OpenPatch::setMacroModifierAmount(int macroId, int idx, float amount)
 {
     if (auto* mod = modifier(macroId, idx))
     {
+        patchBankBeforeEdit(this);
         mod->amount = std::clamp(amount,
                                  -Metadata::Macro::ParamModifier::kMaxAmount,
                                  Metadata::Macro::ParamModifier::kMaxAmount);
+        rebuildOwn();
     }
 }
 
@@ -719,10 +831,12 @@ tiny_optional<float> OpenPatch::getMacroModifierAmount(int macroId, int idx)
 
 void OpenPatch::clearMacroModifiers()
 {
+    patchBankBeforeEdit(this);
     for (auto& macro : metadata.macros)
     {
         macro.modifiers.clear();
     }
+    rebuildOwn();
 }
 
 void OpenPatch::changeMacroModifierAmount(int macroId, int idx, paramvalue_t delta)
@@ -737,7 +851,9 @@ void OpenPatch::setMacroBipolar(int macroId, bool bipolar)
 {
     if (validMacro(macroId))
     {
+        patchBankBeforeEdit(this);
         metadata.macros[macroId].bipolar = bipolar;
+        rebuildOwn();
     }
 }
 
@@ -761,6 +877,21 @@ Patch::Metadata::Macro::ParamModifier* OpenPatch::modifier(int macroId, int idx)
 
 // ---------------------------------------------------------------- .patch transfer
 
+// A file from a newer release of the engine than the .plg on the card: what did not fit the bounded tail (open_patchdata.h) is dropped on the
+// next save. Counted on the host, logged (LOGE) on the unit.
+#ifdef OPEN_HOST_TEST
+int gPatchTailDropped = 0;
+static void patchTailLog(int values, int targets)
+{
+    gPatchTailDropped += values + targets;
+}
+#else
+static void patchTailLog([[maybe_unused]] int values, [[maybe_unused]] int targets) // unused when LOGEF is compiled out
+{
+    LOGEF("patch tail dropped %d values %d targets", values, targets);
+}
+#endif
+
 void OpenPatch::exportData(PatchData& d) const
 {
     d.engine = engineIdForType(metadata.instrumentTypeId);
@@ -770,6 +901,12 @@ void OpenPatch::exportData(PatchData& d) const
         const auto& p = metadata.params[i];
         d.values[i] = float(p.minValue) == float(p.maxValue) ? NAN : values[i]; // unused slot: absent
     }
+    // Values of a newer release of the engine, written back as they were read (none for a patch of this release)
+    for (int k = 0; k < tail.nValues && count + k < kMaxParams; k++)
+    {
+        d.values[count + k] = tail.values[k];
+        d.nParams = count + k + 1;
+    }
     d.nMacros = kPatchMacros;
     for (int m = 0; m < kPatchMacros; m++)
     {
@@ -777,24 +914,53 @@ void OpenPatch::exportData(PatchData& d) const
         PatchMacroData& dst = d.macros[m];
         std::strncpy(dst.name, src.displayName.c_str(), kMacroNameMax);
         dst.bipolar = src.bipolar;
+        // Targets on parameters this engine does not know keep their slot, the known ones fill the others in order. A patch without such
+        // targets takes the old path: slots 0.. in order.
+        bool taken[kMacroTargets] = {};
+        int live = 0;
+        for (int k = 0; k < tail.nTargets; k++)
+        {
+            const PatchTail::Target& t = tail.target[k];
+            if (t.macro == m && t.slot < kMacroTargets && !taken[t.slot])
+            {
+                dst.param[t.slot] = t.param;
+                dst.amount[t.slot] = t.amount;
+                taken[t.slot] = true;
+                live++;
+            }
+        }
         int n = 0;
         for (const auto& mod : src.modifiers)
         {
-            if (mod.paramId.has_value() && n < kMacroTargets)
+            if (mod.paramId.has_value())
             {
-                dst.param[n] = int16_t(*mod.paramId);
-                dst.amount[n] = mod.amount;
-                n++;
+                while (n < kMacroTargets && taken[n])
+                {
+                    n++;
+                }
+                if (n < kMacroTargets)
+                {
+                    dst.param[n] = int16_t(*mod.paramId);
+                    dst.amount[n] = mod.amount;
+                    n++;
+                    live++;
+                }
             }
         }
-        dst.count = int8_t(n);
+        dst.count = int8_t(live);
     }
     for (int i = 0; i < kModSlots; i++)
     {
         d.mod[i] = mod[i]; // the stored identity, so an unresolved destination is written back as it was read
     }
+    d.macroMode = macroScaleMode ? kMacroModeScale : kMacroModeAdd;
+    d.waves = waves;
     d.extra = extra;
 }
+
+static uint8_t s_projectMacroMode;   // 0 each patch as before, 1 Add, 2 Scale (open_patch.h)
+uint8_t projectMacroMode() { return s_projectMacroMode; }
+void setProjectMacroMode(uint8_t mode) { s_projectMacroMode = mode <= 2 ? mode : 0; }
 
 // The data of a new patch of the engine, as exportData of a fresh OpenPatch gives it (the smoke test compares both for every engine) but
 // from the engine definition alone: no metadata, no allocation. `d` is fresh.
@@ -807,6 +973,7 @@ void initPatchData(const EngineDef& def, PatchData& d)
         const ParamDef& p = def.params[i];
         d.values[i] = p.min == p.max ? NAN : p.def; // unused slot: absent
     }
+    d.macroMode = kMacroModeScale; // a new patch is Scale
     d.nMacros = kPatchMacros;
     for (int m = 0; m < kPatchMacros; m++)
     {
@@ -852,51 +1019,237 @@ void OpenPatch::valuesFromData(const PatchData& d, float* out) const
     }
 }
 
+namespace
+{
+enum class MorphKind : uint8_t
+{
+    kLerp,
+    kRound,
+    kSwitch,
+};
+inline MorphKind morphKind(Fmt f)
+{
+    switch (f)
+    {
+        case Fmt::kEnum:
+        case Fmt::kOnOff:
+        case Fmt::kRatio:
+#ifdef SYNTH_ENGINE_PERC
+        case Fmt::kNote:
+        case Fmt::kBodyWave:
+#endif
+            return MorphKind::kSwitch;
+        case Fmt::kInt:
+        case Fmt::kSemi: return MorphKind::kRound;
+        default: return MorphKind::kLerp;
+    }
+}
+} // namespace
+
+void OpenPatch::setValuesMorph(const float* a, const float* b, int amount)
+{
+    const float t = float(amount) * (1.0f / float(kMorphMax));
+    const bool second = amount * 2 >= kMorphMax;
+    const ParamDef* defs = def ? def->params : nullptr;
+    for (int i = 0; i < count; i++)
+    {
+        const MorphKind k = defs ? morphKind(defs[i].fmt) : MorphKind::kLerp;
+        if (k == MorphKind::kSwitch)
+        {
+            values[i] = second ? b[i] : a[i];
+            continue;
+        }
+        const float v = a[i] + (b[i] - a[i]) * t;
+        values[i] = k == MorphKind::kRound ? std::nearbyint(v) : v;
+    }
+    effSer++;
+}
+
+// A macro the file does not carry (fewer than kPatchMacros in it) has no targets and is unipolar, for the import and for a bank row alike.
 void OpenPatch::importData(const PatchData& d)
 {
-    valuesFromData(d, values);
-    for (int m = 0; m < d.nMacros && m < kPatchMacros; m++)
+    uint8_t wasBipolar[kPatchMacros]; // of the live config: the macro positions (macroCC) belong to it
+    for (int m = 0; m < kPatchMacros; m++)
     {
+        wasBipolar[m] = cfg->macro[m].bipolar;
+    }
+    valuesFromData(d, values);
+    tail = PatchTail{};
+    {
+        // A file from a newer release of the engine: the values past this engine's table are kept for exportData, bounded
+        const int unknown = std::max(0, d.nParams - count);
+        const int keep = std::min({ unknown, kTailParams, kMaxParams - count });
+        for (int k = 0; k < keep; k++)
+        {
+            tail.values[k] = d.values[count + k];
+        }
+        tail.nValues = uint8_t(std::max(0, keep));
+        if (unknown > keep)
+        {
+            patchTailLog(unknown - keep, 0);
+        }
+    }
+    int targetsDropped = 0;
+    for (int m = 0; m < kPatchMacros; m++)
+    {
+        const bool inFile = m < d.nMacros;
         const PatchMacroData& src = d.macros[m];
         auto& dst = metadata.macros[m];
-        if (src.name[0])
+        if (inFile && src.name[0])
         {
             dst.displayName = src.name;
         }
-        else if (m < int(kUserMacroCount))
+        else if (inFile && m < int(kUserMacroCount))
         {
             dst.displayName = std::string("Macro ") + char('1' + m);
         }
-        if (dst.bipolar != src.bipolar)
-        {
-            macroCC[m] = src.bipolar ? 63 : 0;
-        }
-        dst.bipolar = src.bipolar;
+        dst.bipolar = inFile && src.bipolar;
         dst.modifiers.clear();
-        for (int t = 0; t < src.count; t++)
+        for (int t = 0; inFile && t < src.count; t++)
         {
             if (src.param[t] >= 0 && src.param[t] < count)
             {
                 dst.modifiers.push_back({ src.param[t], std::clamp(src.amount[t], -2.0f, 2.0f) });
             }
+            else if (src.param[t] >= count && src.param[t] < count + tail.nValues)
+            {
+                if (tail.nTargets < kTailTargets)
+                {
+                    tail.target[tail.nTargets++] = { src.param[t], uint8_t(m), uint8_t(t), src.amount[t] };
+                }
+                else
+                {
+                    targetsDropped++;
+                }
+            }
         }
+    }
+    if (targetsDropped)
+    {
+        patchTailLog(0, targetsDropped);
     }
     // Automation: range checks, then each destination is looked up in this engine's table (open_mod.h modResolve). A param found under
     // another index (a plugin update moved it) follows the param. The slot state of the instrument starts over (serial).
     for (int i = 0; i < kModSlots; i++)
     {
-        ModSlot m = d.mod[i];
-        modSanitize(m);
-        m.dest = modResolve(def, m);
-        if (m.dest >= 0 && m.kind == ModKind::kParam)
-        {
-            m.index = m.dest;
-        }
-        mod[i] = m;
+        mod[i] = resolveMod(d.mod[i]);
     }
-    modOn = modAnyOn(mod);
     modSer++;
+    macroScaleMode = d.macroMode == kMacroModeScale;
+    waves = d.waves;
     extra = d.extra;
+    rebuildOwn();
+    for (int m = 0; m < kPatchMacros; m++)
+    {
+        if (wasBipolar[m] != own.macro[m].bipolar)
+        {
+            macroCC[m] = own.macro[m].bipolar ? 63 : 0; // a macro whose bipolar flag changed goes to its resting position
+        }
+    }
+    cfg = &own; // the live config may have been a Patch FX slot's: the file just imported is the open slot, the FX starts again from it
+    cfgSer++;
+    effSer++;
+}
+
+ModSlot OpenPatch::resolveMod(const ModSlot& in) const
+{
+    ModSlot m = in;
+    modSanitize(m);
+    m.dest = modResolve(def, m);
+    if (m.dest >= 0 && m.kind == ModKind::kParam)
+    {
+        m.index = m.dest;
+    }
+    return m;
+}
+
+// The config a file gives, as importData + rebuildOwn make it: same filters, same order, same limits.
+void OpenPatch::cfgFromData(const PatchData& d, SlotCfg& out) const
+{
+    std::memset(&out, 0, sizeof(out));
+    for (int m = 0; m < kPatchMacros && m < d.nMacros; m++)
+    {
+        const PatchMacroData& src = d.macros[m];
+        MacroRun& dst = out.macro[m];
+        dst.bipolar = src.bipolar ? 1 : 0;
+        for (int t = 0; t < src.count; t++)
+        {
+            if (src.param[t] >= 0 && src.param[t] < count && dst.count < kMacroTargets)
+            {
+                dst.param[dst.count] = int8_t(src.param[t]);
+                dst.amount[dst.count] = std::clamp(src.amount[t], -2.0f, 2.0f);
+                dst.count++;
+            }
+        }
+    }
+    for (int i = 0; i < kModSlots; i++)
+    {
+        const ModSlot c = resolveMod(d.mod[i]);
+        out.mod[i] = { c.type, c.kind, c.shape, c.speed, c.dest, c.amount, c.sustain, c.attack, c.decay, c.release };
+    }
+    out.modOn = modAnyOn(d.mod) ? 1 : 0;
+    out.macroScale = d.macroMode == kMacroModeScale ? 1 : 0;
+}
+
+void OpenPatch::setModSlot(int s, const ModSlot& v)
+{
+    patchBankBeforeEdit(this); // the caller holds the audio lock
+    mod[s] = v;
+    rebuildOwn();
+}
+
+// The macros (the targets that name a parameter of this engine, in order, as effective() walks them) and the slots of the patch in the form the
+// render path reads. The editor allows 5 targets per macro and a file 6 (kMacroTargets): the first kMacroTargets count.
+void OpenPatch::buildCfg(SlotCfg& out) const
+{
+    std::memset(&out, 0, sizeof(out));
+    for (int m = 0; m < kPatchMacros && m < int(metadata.macros.size()); m++)
+    {
+        const auto& src = metadata.macros[m];
+        MacroRun& dst = out.macro[m];
+        dst.bipolar = src.bipolar ? 1 : 0;
+        for (const auto& mod : src.modifiers)
+        {
+            if (mod.paramId.has_value() && *mod.paramId >= 0 && *mod.paramId < count && dst.count < kMacroTargets)
+            {
+                dst.param[dst.count] = int8_t(*mod.paramId);
+                dst.amount[dst.count] = mod.amount;
+                dst.count++;
+            }
+        }
+    }
+    for (int s = 0; s < kModSlots; s++)
+    {
+        const ModSlot& c = mod[s];
+        out.mod[s] = { c.type, c.kind, c.shape, c.speed, c.dest, c.amount, c.sustain, c.attack, c.decay, c.release };
+    }
+    out.modOn = modAnyOn(mod) ? 1 : 0;
+    out.macroScale = macroScaleMode ? 1 : 0;
+}
+
+void OpenPatch::rebuildOwn()
+{
+    buildCfg(own);
+    effSer++;
+}
+
+void OpenPatch::adoptCfg(const SlotCfg* next)
+{
+    const SlotCfg* prev = cfg;
+    if (prev == next)
+    {
+        return;
+    }
+    for (int m = 0; m < kPatchMacros; m++)
+    {
+        if (prev->macro[m].bipolar != next->macro[m].bipolar)
+        {
+            macroCC[m] = next->macro[m].bipolar ? 63 : 0;
+        }
+    }
+    cfg = next;
+    cfgSer++;
+    effSer++;
 }
 
 // ------------------------------------------------------------- automation (editor access)
@@ -1004,7 +1357,12 @@ class OpenPatchStore final : public PatchStore
             typeId = firstEngineTypeId();
         }
         auto type = registry.getInstrumentType(typeId);
-        return std::make_unique<OpenPatch>(typeId, type.get());
+        auto patch = std::make_unique<OpenPatch>(typeId, type.get());
+        if (typeFolders && s_projectMacroMode)   // the library store: a patch added to the project (not live yet, no audio lock)
+        {
+            patch->setMacroScale(s_projectMacroMode == 2);
+        }
+        return patch;
     }
     std::vector<std::pair<std::string_view, int>> listPatchesFilter(
       std::function<bool(InstrumentTypeId)>) override
@@ -1056,6 +1414,10 @@ class OpenPatchStore final : public PatchStore
         if (!sc || readPatchFile(def, op.typeId(), name, sc.buf(), sc.data()) != FileRead::kOk)
         {
             return false;
+        }
+        if (typeFolders && s_projectMacroMode)   // a library file added to the project takes the project's mode, the file stays as it is
+        {
+            sc.data().macroMode = s_projectMacroMode == 2 ? kMacroModeScale : kMacroModeAdd;
         }
         if (synchronizeAudio)
         {
@@ -1271,7 +1633,7 @@ std::unique_ptr<PatchStore> makePatchStore(const InstrumentTypeRegistry& registr
 }
 
 // ------------------------------------------------------------- patch slots and bank (Patch step FX)
-// Per part: the values (floats only, no macros) of every slot file of the part's engine. Built in the main thread, applied by
+// Per part: the values (floats) and the macros and automation (SlotCfg) of every slot file of the part's engine. Built in the main thread, applied by
 // a copy in the audio callback. The audio callback reads gLive (a plain pointer, one aligned word) and gBank, and the main
 // thread changes gBank only with the audio interrupt disabled.
 
@@ -1284,16 +1646,24 @@ struct PartBank
     uint16_t valid = 0;    // bit n: slot n has a file of this engine (kSlot... rows of vals)
     uint8_t cur = 0;       // the slot open in the editor: the live patch holds its values
     int8_t from = -1;      // cur has no file yet: it began as a copy of this slot (-1: it has a file)
-    bool applied = false;  // the FX replaced the live values, the edited ones wait in the last row of vals
+    bool applied = false;  // the FX replaced the live values and the live config, the edited values wait in the last row of vals
     float* vals = nullptr; // gBankVals[part]: (kPatchBankSlots + 1) * nParams, the slot rows then the shadow row
+    SlotCfg* cfgs = nullptr; // gBankCfg[part]: the macros and automation slots of every slot file (the open slot's own stay in the patch)
 };
 PartBank gBank[kPatchBankParts];
 OpenPatch* volatile gLive[kPatchBankParts];
 bool gNamesUnreadable[kPatchBankParts]; // the names file of the part could not be read: it is not rewritten from empty names
+// Morph target of every part (Morph step FX), XOR kMorphDefault so that the zeroed array is the default. Main thread writes a byte, the
+// audio callback reads it. Not in PartBank: a bank reload keeps it.
+uint8_t gMorphX[kPatchBankParts];
 // The rows of every bank, in the SDRAM (as the patch scratch), not on the heap: on the device a short heap gave an empty bank and the
 // Patch FX did nothing without a word. Worst case, 16 slots plus the shadow row of the engine with the most parameters (kMaxParams):
 // 3 x 17 x 84 floats = 17,136 B. A part always uses the first (kPatchBankSlots + 1) * nParams floats of its block.
 OPEN_EXTERNAL_RAM float gBankVals[kPatchBankParts][size_t(kPatchBankSlots + 1) * size_t(kMaxParams)];
+// The macros and automation slots of every slot file of every part: 316 B a slot, 3 x 16 x 316 = 15,168 B. The Patch FX makes the live
+// patch read one of these rows (OpenPatch::adoptCfg, a pointer), so a patch change carries its macros and its automation with it.
+OPEN_EXTERNAL_RAM SlotCfg gBankCfg[kPatchBankParts][kPatchBankSlots];
+static_assert(std::is_trivially_default_constructible_v<SlotCfg>, "OPEN_EXTERNAL_RAM: no static constructor may touch the SDRAM");
 
 bool partOk(int part)
 {
@@ -1321,7 +1691,7 @@ void patchSlotName(int part, int slot, char (&out)[8])
 
 bool patchNamesRead(int part, PatchStore& workspace, SlotNames& out)
 {
-    out = SlotNames();
+    clearSlotNames(out);
     if (!partOk(part))
     {
         return false;
@@ -1355,7 +1725,7 @@ bool patchNamesWrite(int part, PatchStore& workspace, const SlotNames& in)
     const std::string file = std::string(base) + kSlotNamesExt;
     uint8_t probe[1];
     bool probeError = false;
-    if (!anySlotName(in) && st.readRaw(file, probe, 1, &probeError) == 0)
+    if (!anySlotName(in) && !morphTargetSet(in) && st.readRaw(file, probe, 1, &probeError) == 0)
     {
         return !probeError; // nothing to say and no file to correct: a project that never named a slot gets no side file
     }
@@ -1422,6 +1792,11 @@ void patchBankPreload(int part, Patch& patch, PatchStore& workspace)
     const int n = op.paramCount();
     OPEN_LOCK_AUDIO();
     gBank[part] = PartBank(); // retire the old bank: its rows are rewritten below and the audio callback must not read them meanwhile
+    op.useOwnCfg();           // (the live config may be one of its rows)
+    if (gLive[part] && gLive[part] != &op)
+    {
+        gLive[part]->useOwnCfg();
+    }
     OPEN_UNLOCK_AUDIO();
     PartBank nb;
     nb.typeId = op.typeId();
@@ -1429,6 +1804,7 @@ void patchBankPreload(int part, Patch& patch, PatchStore& workspace)
     if (def && n > 0 && n <= kMaxParams)
     {
         nb.vals = gBankVals[part];
+        nb.cfgs = gBankCfg[part];
     }
     if (nb.vals)
     {
@@ -1441,6 +1817,7 @@ void patchBankPreload(int part, Patch& patch, PatchStore& workspace)
             if (st.readPatchFile(def, nb.typeId, name, sc.buf(), sc.data()) == OpenPatchStore::FileRead::kOk)
             {
                 op.valuesFromData(sc.data(), nb.vals + size_t(i) * size_t(n));
+                op.cfgFromData(sc.data(), nb.cfgs[i]);
                 nb.valid |= uint16_t(1u << i);
             }
         }
@@ -1460,6 +1837,10 @@ void patchBankToSlotZero(int part)
     gBank[part].cur = 0;
     gBank[part].from = -1;
     gBank[part].applied = false; // the project's own values are loaded next, the shadow row is stale
+    if (gLive[part])
+    {
+        gLive[part]->useOwnCfg();
+    }
     OPEN_UNLOCK_AUDIO();
 }
 
@@ -1473,7 +1854,7 @@ namespace
 // Bank usable with the live patch of the part (same engine and size). Main thread or audio callback.
 inline bool bankMatches(const PartBank& b, const OpenPatch* p)
 {
-    return p && b.vals && b.typeId == p->typeId() && b.nParams == p->paramCount();
+    return p && b.vals && b.cfgs && b.typeId == p->typeId() && b.nParams == p->paramCount();
 }
 } // namespace
 
@@ -1482,9 +1863,13 @@ namespace
 // The FX replaced the live values of the part: the edited ones (the shadow row) go back. Audio interrupts disabled by the caller.
 void bankRestoreLocked(PartBank& b, OpenPatch* p)
 {
-    if (b.applied && bankMatches(b, p))
+    if (b.applied && p)
     {
-        p->setValuesRaw(b.vals + size_t(kPatchBankSlots) * size_t(b.nParams));
+        if (bankMatches(b, p))
+        {
+            p->setValuesRaw(b.vals + size_t(kPatchBankSlots) * size_t(b.nParams));
+        }
+        p->useOwnCfg(); // the open slot's macros and automation again
     }
     b.applied = false;
 }
@@ -1508,6 +1893,7 @@ void bankPublishLocked(PartBank& b, const OpenPatch& p, const PatchData& saved)
     if (bankMatches(b, &p))
     {
         p.valuesFromData(saved, b.vals + size_t(b.cur) * size_t(b.nParams));
+        p.cfgFromData(saved, b.cfgs[b.cur]);
         b.valid |= uint16_t(1u << b.cur);
         b.from = -1;
     }
@@ -1570,6 +1956,7 @@ void patchBankValuesReplaced(const OpenPatch& p)
     if (part >= 0)
     {
         gBank[part].applied = false;
+        gLive[part]->useOwnCfg();
     }
 }
 
@@ -1783,6 +2170,16 @@ bool patchBackupRestore(int part, Patch& live, PatchStore& workspace)
     return true;
 }
 
+bool patchBankHas(int part, int slot)
+{
+    if (!partOk(part) || slot < 0 || slot >= kPatchBankSlots)
+    {
+        return false;
+    }
+    const PartBank& b = gBank[part];
+    return bankMatches(b, gLive[part]) && (slot == b.cur || (b.valid & (1u << slot)));
+}
+
 bool patchBankApply(int part, int slot)
 {
     if (!partOk(part) || slot < 0 || slot >= kPatchBankSlots)
@@ -1802,6 +2199,7 @@ bool patchBankApply(int part, int slot)
         if (b.applied)
         {
             p->setValuesRaw(shadow); // back to the edited values of the open slot
+            p->useOwnCfg();          // and its macros and automation
             b.applied = false;
         }
         return true;
@@ -1812,10 +2210,166 @@ bool patchBankApply(int part, int slot)
     }
     if (!b.applied)
     {
-        p->getValuesRaw(shadow); // keep the edited values of the open slot
+        p->getValuesRaw(shadow); // keep the edited values of the open slot (its macros and automation stay in the patch)
         b.applied = true;
     }
     p->setValuesRaw(b.vals + size_t(slot) * n);
+    p->adoptCfg(b.cfgs + slot); // the slot's macros and automation: a pointer, the instrument keeps or restarts its modulators (modSwitch)
+    return true;
+}
+
+// ----------------------------------------------------------------- Patch Vary
+
+int patchParamCount(const Patch& p)
+{
+    return static_cast<const OpenPatch&>(p).paramCount();
+}
+
+namespace
+{
+uint32_t varyNext(uint32_t& s)
+{
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+float varyUnit(uint32_t& s)   // 0 .. 1
+{
+    return float(varyNext(s) >> 8) * (1.0f / 16777216.0f);
+}
+bool varyDiscrete(Fmt f)
+{
+    return f == Fmt::kEnum || f == Fmt::kOnOff;
+}
+bool varyWhole(Fmt f)         // moves in whole steps
+{
+    return varyDiscrete(f) || f == Fmt::kInt || f == Fmt::kSemi || f == Fmt::kRatio;
+}
+} // namespace
+
+int patchVary(Patch& p, int percent, uint32_t& rng, float* prev)
+{
+    OpenPatch& op = static_cast<OpenPatch&>(p);
+    const EngineDef* def = op.getDef();
+    const int n = op.paramCount();
+    if (!def || n <= 0 || n > kMaxParams)
+    {
+        return 0;
+    }
+    if (rng == 0)
+    {
+        rng = 0x9E3779B9u;
+    }
+    percent = std::clamp(percent, 1, 100);
+    const float amount = float(percent) * 0.01f;
+    int changed = 0;
+    for (int i = 0; i < n; i++)
+    {
+        const float before = op.getParamValue(i).value_or(def->params[i].def);
+        prev[i] = before;
+        const ParamDef& d = def->params[i];
+        if (i == def->volumeParam || !(d.max > d.min))
+        {
+            continue;
+        }
+        float v;
+        if (varyDiscrete(d.fmt))
+        {
+            if (percent < 50 || varyUnit(rng) >= amount)
+            {
+                continue;
+            }
+            v = d.min + std::floor(varyUnit(rng) * (d.max - d.min + 1.0f));
+        }
+        else
+        {
+            float k;
+            if (percent >= 100)
+            {
+                k = varyUnit(rng);
+            }
+            else
+            {
+                k = std::clamp(valueToCurve(d, before) + (varyUnit(rng) * 2.0f - 1.0f) * amount, 0.0f, 1.0f);
+            }
+            v = curveToValue(d, k);
+            if (varyWhole(d.fmt))
+            {
+                v = std::round(v);
+            }
+        }
+        v = std::clamp(v, d.min, d.max);
+        if (v != before)
+        {
+            op.setParamValue(i, v, Patch::ParamChangeSource::kKnob);
+            changed++;
+        }
+    }
+    return changed;
+}
+
+void patchSetValues(Patch& p, const float* values, int n)
+{
+    OpenPatch& op = static_cast<OpenPatch&>(p);
+    for (int i = 0; i < n && i < op.paramCount(); i++)
+    {
+        op.setParamValue(i, values[i], Patch::ParamChangeSource::kKnob);
+    }
+}
+
+int patchBankMorphTarget(int part)
+{
+    return partOk(part) ? (gMorphX[part] ^ kMorphDefault) : kMorphDefault;
+}
+
+void patchBankSetMorphTarget(int part, int slot)
+{
+    if (partOk(part))
+    {
+        gMorphX[part] = uint8_t((slot >= 0 && slot < kPatchBankSlots ? slot : kMorphDefault) ^ kMorphDefault);
+    }
+}
+
+bool patchBankMorph(int part, int slot, int amount)
+{
+    if (!partOk(part))
+    {
+        return false;
+    }
+    if (slot < 0)
+    {
+        slot = gMorphX[part] ^ kMorphDefault;
+    }
+    if (slot >= kPatchBankSlots)
+    {
+        return false;
+    }
+    if (amount <= 0)
+    {
+        slot = patchBankCurrent(part); // 0 %: the open slot, as a Patch FX to it
+    }
+    if (amount <= 0 || amount >= kMorphMax)
+    {
+        return patchBankApply(part, slot); // the ends are the plain Patch FX: exact values of A or of B
+    }
+    PartBank& b = gBank[part];
+    OpenPatch* p = gLive[part];
+    if (!bankMatches(b, p) || (slot != b.cur && !(b.valid & (1u << slot))))
+    {
+        return false;
+    }
+    const size_t n = size_t(b.nParams);
+    float* shadow = b.vals + size_t(kPatchBankSlots) * n;
+    if (!b.applied)
+    {
+        p->getValuesRaw(shadow); // A: the edited values of the open slot, kept as the Patch FX keeps them
+        b.applied = true;
+    }
+    const float* to = slot == b.cur ? shadow : b.vals + size_t(slot) * n;
+    p->setValuesMorph(shadow, to, amount);
+    // macros and automation switch with the discrete parameters, at the half
+    p->adoptCfg(amount * 2 >= kMorphMax && slot != b.cur ? b.cfgs + slot : p->ownCfg());
     return true;
 }
 

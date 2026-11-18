@@ -272,6 +272,8 @@ test("a recipe records the firmware release tag, and a recipe from another relea
   const warning = firmwareWarning(old, "tracker-ff-v1.1.0")!
   expect(warning).toContain("made on tracker-ff 1.0.0, you are on tracker-ff 1.1.0")
   expect(firmwareLabel("tracker-ff-v1.1.0")).toBe("tracker-ff 1.1.0")
+  expect(firmwareLabel("rc:dd0b1c9cde2f85bc3e07bc43e1ee970f11a1e254@release-1.4.0-int")).toBe("tracker-ff 1.4.0 RC")
+  expect(firmwareLabel("rc:nothex@release-1.4.0-int")).toBe("rc:nothex@release-1.4.0-int")
   // a recipe from before the field has nothing to compare, and a bare or odd tag is shown as it is
   const none = decodeCode(b64({ f: 2, e: "ACD", b: { b: "init" }, s: [] }))
   expect(none.type === "recipe" && none.firmware).toBeNull()

@@ -62,7 +62,10 @@ export const setDir = (name: string) => join(modulesDir(), name)
 export function engineListNumbers(name: string): { stored: number; typeId: number; patchEngine: number } | undefined {
   const t = readFileSync(join(root, "vendor/poly/synth-open/engine_list.h"), "utf8")
   const m = t.match(new RegExp(`SYNTH_ENGINE\\(${name}, (\\d+), (?:static_cast<polysynth::InstrumentTypeId>\\()?([^,)]+)\\)?, \\w+, \\w+, ([0-9xA-Fa-f]+),`))
-  if (!m) return undefined
+  if (!m) { // a plugin engine the firmware's engine_list.h does not list (ALCO in 1.4.0): the numbers of its engines/engines.json row, vendor/FIRMWARE.json "unlisted"
+    const u = firmware.unlisted?.find((x) => x.name === name)
+    return u ? { stored: u.stored, typeId: u.typeId, patchEngine: u.patchEngine } : undefined
+  }
   const typeId = /^0x/i.test(m[2]) ? Number(m[2]) : NaN
   return { stored: Number(m[1]), typeId, patchEngine: Number(m[3]) }
 }
@@ -79,7 +82,7 @@ export function compatProblems(man: any, setVisibility?: string): string[] {
   if (man.kind === "synth") {
     if (!firmware.engines.includes(man.name)) p.push(`${man.name} is not an engine of ${firmware.label}`)
     const n = engineListNumbers(man.name)
-    if (!n) p.push(`${man.name} has no engine_list.h entry in vendor/`)
+    if (!n) p.push(`${man.name} has no engine_list.h entry in vendor/ and is not an unlisted engine of vendor/FIRMWARE.json`)
     else if (n.stored !== man.synth.stored || n.typeId !== man.synth.type_id || n.patchEngine !== man.synth.patch_engine)
       p.push(`${man.name} numbers ${man.synth.stored}/${man.synth.type_id}/${man.synth.patch_engine}, ${firmware.label} has ${n.stored}/${n.typeId}/${n.patchEngine}`)
   } else if (man.kind !== "master") p.push(`unknown kind ${man.kind}`)

@@ -15,7 +15,7 @@ import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/p
 import { existsSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { buildWasm, outDir as wasmOut, RUNTIME_ENGINES } from "./build-wasm"
-import { firmware, firmwareInfo } from "../server/firmware"
+import { assertReleasable, firmware, firmwareInfo } from "../server/firmware"
 import { ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES } from "../server/engines"
 
 const root = join(import.meta.dir, "..")
@@ -52,6 +52,7 @@ async function copyModules(src: string, out: string, requireAll: boolean): Promi
 }
 
 export async function buildPages(out = join(root, "dist/pages"), opts: { modules?: string; requireModules?: boolean } = {}): Promise<{ out: string; modules: string[] }> {
+  assertReleasable(firmware, "the static site (scripts/pages.ts)") // the public site: a release tag only, never a pre-release pin
   await rm(out, { recursive: true, force: true })
   await mkdir(out, { recursive: true })
   // page files, URLs made relative
