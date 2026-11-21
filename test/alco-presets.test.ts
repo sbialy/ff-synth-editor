@@ -2,7 +2,7 @@
 // again with the 74 parameter layout of ALCO 1.1.1 (the tracker-ff 1.4.0 set), all through the editor's own wasm host and the installed ALCO module:
 //  - every preset names only parameters ALCO 1.1.1 has, inside their ranges
 //  - the .patch files on disk are what the source writes, they load through the firmware's codec as ALCO with the source's values
-//  - the dev server offers them as the folder "Built-in presets", the release server does not
+//  - both servers list them in the stock list (GET /api/stock), read-only, and no server offers them as a folder
 // Skipped where the wasm host or the ALCO module is not installed (bun scripts/modules.ts).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
@@ -49,19 +49,22 @@ describe.skipIf(!haveHost)("through the wasm host", () => {
   })
 })
 
-describe("the Built-in presets folder", () => {
+describe("the ALCO presets in the stock list", () => {
   let s: Awaited<ReturnType<typeof startServer>>
   beforeAll(async () => { s = await startServer({ port: 0, dir: "" }) }, 300_000)
   afterAll(() => s?.stop())
-  test("the dev server lists it after the cards, marked builtin", async () => {
+  test("no server offers them as a folder any more (a save could land in the repo), the stock list holds them", async () => {
     const j = await (await fetch(s.url + "/api/config")).json()
-    expect(j.volumes.filter((v: any) => v.builtin)).toEqual([{ name: "Built-in presets", path: builtinPresets, hasPatches: true, builtin: true }])
+    expect(j.volumes.some((v: any) => v.builtin || v.path === builtinPresets)).toBe(false)
+    const st = await (await fetch(s.url + "/api/stock?engine=ALCO")).json()
+    expect(st.names).toEqual(Object.keys(presets).sort((a, b) => a.localeCompare(b)))
   })
-  test("the release server does not", async () => {
+  test("the release server lists them in the stock list too, and still no folder", async () => {
     const r = await startServer({ port: 0, dir: "", release: true })
     try {
       const j = await (await fetch(r.url + "/api/config")).json()
-      expect(j.volumes.some((v: any) => v.builtin)).toBe(false)
+      expect(j.volumes.some((v: any) => v.builtin || v.path === builtinPresets)).toBe(false)
+      expect((await (await fetch(r.url + "/api/stock?engine=ALCO")).json()).names.length).toBe(34)
     } finally { r.stop() }
   }, 300_000)
 })

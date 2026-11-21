@@ -4,6 +4,7 @@ import { createPatchLoader } from "/loader.js"
 import { attachCombobox } from "/combobox.js"
 import { defaultNames, fetchManifest } from "/defaults.js"
 import { saveName } from "/filename.js"
+import * as cardfs from "/cardfs.js"
 import { createHistory, parseSeed, newSeed, formatSeed, sectionNames, SILENT_PEAK, ALGO, ALGORITHMS, unknownAlgo } from "/randomize.js"
 import { MIXERS, emptyState, normalizeState, defaults as insertDefaults, clampParam, endName, paramValueText, namedValue, loadInsertModules, loadHost, InsertChain, parseFloatWav, FX_PARAMS, LIMITER_PARAMS, TEMPO, sendOf, fxSending, limiterOn } from "/inserts.js"
 import { sends as SEND_GAINS, levels as LEVEL_GAINS, limiter as LIMITER_STEPS } from "/fx-tables.js"
@@ -25,6 +26,8 @@ const $ = (id) => document.getElementById(id)
 // The static site (GitHub Pages, scripts/pages.ts marks its index.html with data-static="1"): no server. The /api requests are answered in the page by the
 // wasm host (static-api.js, a file only that build has), live audio runs the host in the AudioWorklet (worklet-static.js), files are opened and downloaded.
 const STATIC = document.documentElement.dataset.static === "1"
+// A static page of a browser with showDirectoryPicker (Chrome, Edge) can also use a patch folder: the SD card (public/cardfs.js). Others keep the download save.
+const CARD = STATIC && cardfs.supported()
 let staticP = null
 const staticApi = () => (staticP ??= import("./static-api.js"))
 const api = async (method, path, body) => {
@@ -34,7 +37,7 @@ const api = async (method, path, body) => {
   return data
 }
 
-const st = { release: false, strict: false, firmware: null, engine: null, meta: null, patch: null, macroValues: [], texts: [], finalTexts: [], knobs: [], finalKnobs: [], dir: "", defaults: false }
+const st = { release: false, strict: false, firmware: null, engine: null, meta: null, patch: null, macroValues: [], texts: [], finalTexts: [], knobs: [], finalKnobs: [], dir: "", root: "", source: "stock", card: null, defaults: false }
 // unsaved edits: the flag the discard confirm reads, shown next to the Save button
 let dirty = false
 Object.defineProperty(st, "dirty", { get: () => dirty, set(v) { dirty = !!v; const m = document.getElementById("dirtymark"); if (m) m.textContent = dirty ? "unsaved edits" : "" }, enumerable: true })
@@ -89,12 +92,13 @@ async function init() {
     }
     box.append(grp)
   }
-  if (STATIC) staticFiles()
+  if (STATIC) { staticFiles(); if (CARD) await restoreCard() }
   const cfg = await api("GET", "/api/config")
-  st.dir = cfg.dir; $("dir").value = cfg.dir
+  if (!st.card) { st.dir = cfg.dir; st.root = cfg.root ?? ""; $("dir").value = cfg.dir }
   const dl = $("vols"); dl.innerHTML = ""
   for (const v of cfg.volumes) { const o = document.createElement("option"); o.value = v.path; o.label = v.hasPatches ? v.name : v.name + " (no Patches folder)"; dl.append(o) }
-  if (!st.dir) { const v = cfg.volumes.find((x) => x.hasPatches && !x.builtin); if (v) { st.dir = v.path; $("dir").value = v.path; await api("POST", "/api/config", { dir: v.path }) } }
+  if (!st.dir) { const v = cfg.volumes.find((x) => x.hasPatches && !x.builtin); if (v) { st.dir = v.path; $("dir").value = v.path; const r = await api("POST", "/api/config", { dir: v.path }); st.root = r.root ?? "" } }
+  if (!st.card) st.source = st.dir ? "folder" : "stock"; $("source").value = st.source; paintSave()
   paintStrictEngines()
   await selectEngine(engines[0].name)
 }
@@ -602,7 +606,7 @@ async function replayRecipe(code) {
     }
     if (!ok && (st.dir || st.defaults)) {
       try {
-        const r = await api("POST", "/api/load", st.defaults ? { engine: st.engine, bundled: true, name: code.base.name } : { engine: st.engine, dir: st.dir, name: code.base.name })
+        const r = await fetchStored(code.base.name)
         if ((await patchHash(r.patch)) === code.base.hash) { base = { kind: "patch", name: code.base.name }; basePatch = r.patch; ok = true }
         else warn = `the patch ${code.base.name} in the folder is not the one the recipe was made from (hash differs)`
       } catch { warn = `no patch named ${code.base.name} in the folder` }
@@ -657,17 +661,38 @@ async function refreshPatchList() {
   const sel = $("patches"), mine = ++listSeq
   const engine = st.engine
   rate.map = new Map(); rate.readOnly = true
-  if (!st.dir) { // no folder: the bundled default patches, listed from their static manifest. No stars here and no /api/ratings call.
+  if (st.source === "stock" || (STATIC && !st.card)) { // the stock list (bundled defaults, plus the ALCO presets on a server): always there, whatever folder is set. No stars, no /api/ratings call.
     st.defaults = true
-    const names = defaultNames(await fetchManifest(), engine)
+    let names = defaultNames(await fetchManifest(), engine)
+    if (!STATIC) { try { names = (await api("GET", `/api/stock?engine=${engine}`)).names } catch {} }
     if (mine !== listSeq) return
     const opts = names.map((n) => { const o = document.createElement("option"); o.value = o.textContent = n; return o })
-    if (!opts.length) { const o = document.createElement("option"); o.value = ""; o.textContent = STATIC ? `(no bundled ${engine} defaults yet, start from Init or Open file)` : `(no default ${engine} patches, set a folder)`; opts.push(o) }
+    if (!opts.length) { const o = document.createElement("option"); o.value = ""; o.textContent = STATIC ? `(no bundled ${engine} defaults yet, start from Init or Open file)` : `(no stock ${engine} patches, switch the source to Folder)`; opts.push(o) }
     sel.replaceChildren(...opts)
     patchCombo?.sync()
     return
   }
   st.defaults = false
+  if (CARD) { // the static site: the picked card folder, read in the browser. No stars.
+    let names = [], note = ""
+    try {
+      if (!(await cardfs.permitted(st.card.handle))) note = "(click Choose folder to allow access to the card again)"
+      else names = await cardfs.listPatches(st.card.folder, engine)
+    } catch (e) { note = `(cannot read the folder: ${e.message})` }
+    if (mine !== listSeq) return
+    const opts = names.map((n) => { const o = document.createElement("option"); o.value = o.textContent = n; return o })
+    if (!opts.length) { const o = document.createElement("option"); o.value = ""; o.textContent = note || `(no ${engine} patches in ${st.card.folder.label})`; opts.push(o) }
+    sel.replaceChildren(...opts)
+    patchCombo?.sync()
+    return
+  }
+  if (!st.dir) { // the Folder source with no folder set: nothing to list, Save needs one
+    if (mine !== listSeq) return
+    const o = document.createElement("option"); o.value = ""; o.textContent = "(no folder set: type the card folder above and press Set)"
+    sel.replaceChildren(o)
+    patchCombo?.sync()
+    return
+  }
   const q = `engine=${engine}&dir=${encodeURIComponent(st.dir)}`
   const [r, stars] = await Promise.all([api("GET", `/api/patches?${q}`), api("GET", `/api/ratings?${q}`).catch(() => ({ ratings: {}, readOnly: true }))]) // no ratings is never an error
   if (mine !== listSeq) return
@@ -678,12 +703,50 @@ async function refreshPatchList() {
   patchCombo?.sync()
 }
 
+// the static site: Choose folder opens the browser's folder picker. The card root or its Patches folder, the browser asks for write access itself.
+async function useCard(handle) {
+  st.card = { handle, folder: await cardfs.patchesOf(handle) }
+  st.dir = handle.name; st.root = st.card.folder.label; $("dir").value = st.card.folder.label
+  $("source").hidden = false; paintSave()
+}
+async function pickCard() {
+  let handle
+  try { handle = await window.showDirectoryPicker({ id: "ff-synth-card", mode: "readwrite" }) }
+  catch (e) { if (e?.name !== "AbortError") status("Folder not opened: " + (e?.message ?? e), "err"); return }
+  try {
+    if (!(await cardfs.permitted(handle, true))) { status("Write access to the folder was not given", "warn"); return }
+    await useCard(handle); cardfs.remember(handle)
+    st.source = "folder"; $("source").value = "folder"
+    await refreshPatchList()
+    status(`Folder set. Save writes to ${st.card.folder.label}/<ENGINE>/<name>.patch. The Source box switches between your folder and the stock patches`)
+  } catch (e) { status("Folder not opened: " + e.message, "err") }
+}
+// a folder remembered from the last visit: listed again once the browser has the permission (asked on Choose folder or on the Source box)
+async function restoreCard() {
+  const h = await cardfs.recall()
+  if (!h) return
+  try { await useCard(h) } catch { return }
+  st.source = "stock"; $("source").value = "stock"
+}
 $("setdir").onclick = async () => {
+  if (CARD) { await pickCard(); return }
   try {
     const r = await api("POST", "/api/config", { dir: $("dir").value.trim() })
-    st.dir = r.dir; await refreshPatchList()
-    status(r.exists ? "Folder set" : "Folder does not exist yet (it is created on save)", r.exists ? "" : "warn")
+    st.dir = r.dir; st.root = r.root ?? ""; st.source = st.dir ? "folder" : "stock"; $("source").value = st.source; paintSave()
+    await refreshPatchList()
+    status(!st.dir ? "No folder: the stock list is shown, Save needs a folder" : r.exists ? `Folder set. Save writes to ${st.root}/<ENGINE>/<name>.patch. The Source box switches between your folder and the stock patches` : "Folder does not exist yet (it is created on save)", st.dir && !r.exists ? "warn" : "")
   } catch (e) { status(e.message, "err") }
+}
+$("source").onchange = async () => {
+  st.source = $("source").value
+  if (CARD && st.source === "folder" && !(await cardfs.permitted(st.card.handle, true))) status("Write access to the folder was not given", "warn") // the change is the user gesture the browser needs
+  await refreshPatchList()
+}
+// where Save writes, shown on the button: stock is never a target, the folder (the card) always is
+function paintSave() {
+  if (CARD) { $("save").title = st.card ? `Save to ${st.card.folder.label}/<ENGINE>/<name>.patch (asks before it overwrites)` : "Choose the SD card folder to save into it, or the patch is downloaded"; return }
+  if (STATIC) return
+  $("save").title = st.dir ? `Save to ${st.root || st.dir}/<ENGINE>/<name>.patch (asks before it overwrites)` : "Set a folder first (the SD card, e.g. /Volumes/<card>): stock patches are read-only"
 }
 $("dir").addEventListener("keydown", (e) => { if (e.key === "Enter") $("setdir").click() })
 
@@ -699,10 +762,20 @@ function askDiscard(name) {
     d.showModal(); $("discardyes").focus()
   })
 }
+// a patch of the list: from the stock set, from the card folder in the browser (static site) or from the folder through the server
+async function fetchStored(name) {
+  if (st.defaults) return api("POST", "/api/load", { engine: st.engine, bundled: true, name })
+  if (CARD) {
+    const r = await (await staticApi()).openPatchFile(new Blob([await cardfs.readPatch(st.card.folder, st.engine, name)]))
+    if (r.engine !== st.engine) throw new Error(`this file is a ${r.engine} patch, not ${st.engine}`)
+    return r
+  }
+  return api("POST", "/api/load", { engine: st.engine, dir: st.dir, name })
+}
 const loader = createPatchLoader({
   getDirty: () => st.dirty,
   ask: askDiscard,
-  fetchPatch: (name) => api("POST", "/api/load", st.defaults ? { engine: st.engine, bundled: true, name } : { engine: st.engine, dir: st.dir, name }),
+  fetchPatch: fetchStored,
   async apply(name, r) {
     st.patch = r.patch; st.dirty = false; resetHistory({ kind: "patch", name })
     st.macroValues = neutralMacros()
@@ -719,7 +792,7 @@ $("load").onclick = () => loader.reload($("patches").value)
 // The star buttons never take the focus from a mouse press, so the computer keys keep playing notes after a click.
 const rate = { map: new Map(), readOnly: true }
 function paintStars() {
-  $("stars").hidden = !!st.defaults // the default set has no rating control at all
+  $("stars").hidden = !!st.defaults || STATIC // the default set has no rating control at all
   const cur = loader.current, n = cur ? rate.map.get(cur) || 0 : 0
   const can = !!cur && !rate.readOnly && [...$("patches").options].some((o) => o.value === cur)
   for (const b of $("stars").querySelectorAll("button")) {
@@ -754,16 +827,17 @@ const patchCombo = attachCombobox({
   getCurrent: () => loader.current,
   getEmpty: () => $("patches").options[0]?.textContent || "No patches",
   getRating: (name) => rate.map.get(name) || 0,
-  hasRatings: () => !st.defaults,
+  hasRatings: () => !st.defaults && !STATIC,
   onSync: paintStars,
   onPick: (name) => { $("patches").value = name; $("patches").dispatchEvent(new Event("change", { bubbles: true })) },
 })
 
 $("save").onclick = async () => {
   const name = $("name").value.trim()
-  if (STATIC) { await downloadPatch(name); return }
+  if (STATIC && !st.card) { await downloadPatch(name); return }
+  if (CARD) { await saveToCard(name); return }
   if (!name) { status("Give the patch a name first", "warn"); return }
-  if (!st.dir) { status("Set a patch folder first", "warn"); return }
+  if (!st.dir) { status("Save needs a folder: type the SD card folder (e.g. /Volumes/<card>) in Folder and press Set. Stock patches are read-only", "warn"); return }
   try {
     let overwrite = false
     try { await api("POST", "/api/save", { dir: st.dir, name, patch: st.patch }) }
@@ -772,22 +846,48 @@ $("save").onclick = async () => {
       if (!confirm(`${name}.patch exists in ${st.engine}. Overwrite?`)) return
       overwrite = true; await api("POST", "/api/save", { dir: st.dir, name, patch: st.patch, overwrite })
     }
+    st.source = "folder"; $("source").value = "folder" // a patch saved from the stock list shows up (and is current) in the folder list
     await refreshPatchList(); $("patches").value = name
     st.dirty = false; loader.setCurrent(name); patchCombo.sync()
-    status(`Saved ${st.engine}/${name}.patch`)
+    status(`Saved ${st.root || st.dir}/${st.engine}/${name}.patch`)
+  } catch (e) { status("Save failed: " + e.message, "err") }
+}
+async function saveToCard(typed) {
+  const name = saveName(typed || "")
+  if (!typed.trim()) { status("Give the patch a name first", "warn"); return }
+  try {
+    if (!(await cardfs.permitted(st.card.handle, true))) { status("Write access to the folder was not given: Choose folder again", "warn"); return }
+    const bytes = await (await staticApi()).patchFile(st.patch)
+    let path
+    try { path = await cardfs.writePatch(st.card.folder, st.engine, name, bytes) }
+    catch (e) {
+      if (e.message !== "exists") throw e
+      if (!confirm(`${name}.patch exists in ${st.engine}. Overwrite?`)) return
+      path = await cardfs.writePatch(st.card.folder, st.engine, name, bytes, true)
+    }
+    $("name").value = name
+    st.source = "folder"; $("source").value = "folder"
+    await refreshPatchList(); $("patches").value = name
+    st.dirty = false; loader.setCurrent(name); patchCombo.sync()
+    status(`Saved ${path}`)
   } catch (e) { status("Save failed: " + e.message, "err") }
 }
 $("init").onclick = () => { st.patch = structuredClone(st.meta.init); st.dirty = false; resetHistory({ kind: "init" }); loader.setCurrent(null); patchCombo.sync(); st.macroValues = neutralMacros(); renderMacroLabels(); liveSwap(); refresh(); status("Init patch") }
 
 // ---- files of the static site: no folder. Open reads a .patch from the disk (any engine of this site: the page switches to it), Save downloads one.
 function staticFiles() {
-  $("dir").closest(".grp").hidden = true
+  $("source").hidden = true // shown once a folder is picked
+  if (CARD) {
+    $("dir").readOnly = true; $("dir").placeholder = "No folder: Save downloads the patch"; $("dir").removeAttribute("list"); $("dir").title = "The SD card folder (its Patches folder) Save writes into"
+    $("setdir").textContent = "Choose folder"; $("setdir").title = "Pick the SD card (or its Patches folder) so Save writes straight into it. Chrome and Edge on the desktop"
+    $("dir").onclick = () => $("setdir").click()
+  } else $("dir").closest(".grp").hidden = true
   const pick = document.createElement("input"); Object.assign(pick, { type: "file", accept: ".patch", hidden: true, id: "openfile" })
   const btn = document.createElement("button"); btn.id = "open"; btn.textContent = "Open file"; btn.title = "Open a .patch file from your computer or the Tracker's card"
   btn.onclick = () => pick.click()
   pick.onchange = () => { const f = pick.files?.[0]; pick.value = ""; if (f) openFile(f) }
   $("load").after(btn, pick)
-  $("save").textContent = "Save file"; $("save").title = "Download the patch as <name>.patch (copy it to Patches/<ENGINE>/ on the card)"
+  $("save").textContent = CARD ? "Save" : "Save file"; $("save").title = "Download the patch as <name>.patch (copy it to Patches/<ENGINE>/ on the card)"
 }
 async function openFile(file) {
   const name = file.name.replace(/\.patch$/i, "").slice(0, 64)

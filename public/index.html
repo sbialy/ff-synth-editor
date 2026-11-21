@@ -233,6 +233,7 @@
       <datalist id="vols"></datalist><button id="setdir">Set</button></div>
     <div class="grp"><label class="small">Patch</label>
       <select id="patches" hidden aria-hidden="true" tabindex="-1"></select>
+      <select id="source" aria-label="Patch source" title="Stock: the patches that come with the editor (read-only, always there). Folder: the patches in your Folder (the card). Save always writes to the Folder."><option value="stock">Stock</option><option value="folder">Folder</option></select>
       <div class="combo"><input type="text" id="patchsearch" placeholder="Search patches" aria-label="Patch"><ul id="patchlist" class="combolist"></ul></div><span id="stars" class="stars" role="group" aria-label="Rating"><button type="button" data-star="1" aria-label="1 star" aria-pressed="false">★</button><button type="button" data-star="2" aria-label="2 stars" aria-pressed="false">★</button><button type="button" data-star="3" aria-label="3 stars" aria-pressed="false">★</button><button type="button" data-star="4" aria-label="4 stars" aria-pressed="false">★</button><button type="button" data-star="5" aria-label="5 stars" aria-pressed="false">★</button></span><button id="load">Reload</button></div>
     <div class="grp"><label class="small">Save as</label>
       <input type="text" id="name" placeholder="name"><button id="save" class="primary">Save</button><button id="init">Init</button><span id="dirtymark" class="warn"></span></div>

@@ -95,7 +95,10 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     if (modulesDir) expect(engines).toEqual(expect.arrayContaining(["PHZ", "PLK", "JU6"]))
     else expect(engines).not.toContain("PHZ")
     expect(await evaluate("document.getElementById('strict')")).toBeNull()
-    expect(await evaluate("document.getElementById('dir').closest('.grp').hidden")).toBe(true)
+    // Chrome has showDirectoryPicker: the Folder box offers Choose folder, the Source box waits for a picked folder
+    expect(await evaluate("document.getElementById('dir').closest('.grp').hidden")).toBe(false)
+    expect(await evaluate("document.getElementById('setdir').textContent")).toBe("Choose folder")
+    expect(await evaluate("document.getElementById('source').hidden")).toBe(true)
     expect(await evaluate("document.getElementById('open').textContent")).toBe("Open file")
     expect(await evaluate("document.getElementById('fwbadge').textContent")).toMatch(/^matches tracker-ff/)
     expect(await evaluate("document.querySelectorAll('#params input, #params .param, .param').length")).toBeGreaterThan(0)
@@ -224,6 +227,77 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     expect(hint).toMatch(/Init or Open file/)
     expect(hint).not.toMatch(/folder/)
   }, 30_000)
+
+  // ---- the patch folder of the static site (File System Access API), the picker stubbed with an in-memory card (test/fixtures/fake-card.js)
+  const fakeCardJs = readFileSync(join(root, "test/fixtures/fake-card.js"), "utf8").replace(/^export /gm, "")
+  const tree = `window.__card.tree.Patches.ACD`
+
+  test("Choose folder picks the card, the stock list stays, a stock patch saves into <card>/Patches/<ENGINE>/ and the folder list shows it", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD'`, "ACD selected")
+    await evaluate(`${fakeCardJs}
+      window.__card = fakeCard("SDCARD", { Patches: { ACD: {} }, "readme.txt": new Uint8Array(1) })
+      window.showDirectoryPicker = async () => window.__card.handle
+      window.__confirm = []; window.confirm = (m) => { window.__confirm.push(m); return window.__answer }
+      document.getElementById('init').click(); document.getElementById('setdir').click(); true`)
+    await until(`document.getElementById('source').hidden === false && document.getElementById('source').value === 'folder' && document.getElementById('status').textContent.startsWith('Folder set')`, "the folder to be set")
+    expect(await evaluate(`document.getElementById('dir').value`)).toBe("SDCARD/Patches")
+    expect(await status()).toContain("SDCARD/Patches/<ENGINE>/<name>.patch")
+    expect(await evaluate(`document.getElementById('patches').options[0].value`)).toBe("") // the card has no ACD patch yet
+    expect(await evaluate(`document.getElementById('stars').hidden`)).toBe(true)
+    // the stock list is one switch away
+    await evaluate(`(() => { const s = document.getElementById('source'); s.value = 'stock'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`document.querySelectorAll('#patches option').length > 1`, "the stock list")
+    const first = await evaluate(`document.getElementById('patches').options[0].value`) as string
+    await evaluate(`(() => { const s = document.getElementById('patches'); s.value = ${JSON.stringify(first)}; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`document.getElementById('name').value === ${JSON.stringify(first)}`, first + " to load")
+    await evaluate(`window.__lastDownload = null, document.getElementById('name').value = 'From Stock', document.getElementById('save').click(), true`)
+    await until(`document.getElementById('status').textContent.startsWith('Saved ')`, "the save")
+    expect(await status()).toBe("Saved SDCARD/Patches/ACD/From Stock.patch")
+    expect(await evaluate(`${tree}["From Stock.patch"].length`)).toBeGreaterThan(100)
+    expect(await evaluate("window.__lastDownload")).toBeNull() // a folder save is no download
+    await until(`document.getElementById('source').value === 'folder' && document.getElementById('patches').value === 'From Stock'`, "the saved patch in the folder list")
+    expect(await evaluate(`[...document.querySelectorAll('#patches option')].map((o) => o.value).join('|')`)).toBe("From Stock")
+    expect(await evaluate(`Object.keys(window.__card.tree)`)).toEqual(["Patches", "readme.txt"])
+  }, 40_000)
+
+  test("saving over a file of the card asks first: No leaves it, Yes replaces it", async () => {
+    await evaluate(`${tree}["From Stock.patch"] = new Uint8Array([1]); window.__confirm = []; window.__answer = false; document.getElementById('save').click(), true`)
+    await until(`window.__confirm.length === 1`, "the overwrite question")
+    expect(await evaluate(`window.__confirm[0]`)).toContain("From Stock.patch exists")
+    await sleep(300)
+    expect(await evaluate(`${tree}["From Stock.patch"].length`)).toBe(1)
+    await evaluate(`window.__answer = true; document.getElementById('save').click(), true`)
+    await until(`${tree}["From Stock.patch"].length > 100`, "the overwrite")
+    expect(await evaluate(`window.__confirm.length`)).toBe(2)
+  })
+
+  test("a patch of the card loads from the folder list, a refused permission gives a message and writes nothing", async () => {
+    await evaluate(`document.getElementById('init').click(), true`)
+    await evaluate(`(() => { const s = document.getElementById('patches'); s.value = 'From Stock'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`document.getElementById('status').textContent.startsWith('Loaded From Stock')`, "the card patch to load")
+    await evaluate(`window.__card.state.perm = 'prompt'; window.__card.state.deny = true; document.getElementById('name').value = 'Other'; document.getElementById('save').click(), true`)
+    await until(`document.getElementById('status').textContent.includes('Write access')`, "the permission message")
+    expect(await evaluate(`Object.keys(${tree})`)).toEqual(["From Stock.patch"])
+    await evaluate(`window.__card.state.deny = false, true`)
+  })
+
+  test("a browser without showDirectoryPicker keeps the download Save and shows no folder box", async () => {
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "delete window.showDirectoryPicker; delete Window.prototype.showDirectoryPicker" }, session)
+    try {
+      await cdp.send("Page.navigate", { url: base }, session)
+      await until(`document.querySelectorAll('#engines button').length > 0 && document.getElementById('patches').options.length > 0 && document.getElementById('patches').options[0].value !== ''`, "the page again")
+      expect(await evaluate(`typeof window.showDirectoryPicker`)).toBe("undefined")
+      expect(await evaluate("document.getElementById('dir').closest('.grp').hidden")).toBe(true)
+      expect(await evaluate("document.getElementById('source').hidden")).toBe(true)
+      expect(await evaluate("document.getElementById('save').textContent")).toBe("Save file")
+      await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+      await until(`document.getElementById('engname').textContent === 'ACD'`, "ACD selected")
+      await evaluate(`window.__lastDownload = null, document.getElementById('name').value = 'Plain', document.getElementById('save').click(), true`)
+      await until("window.__lastDownload", "the download")
+      expect((await evaluate("window.__lastDownload") as { name: string }).name).toBe("Plain.patch")
+    } finally { await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }, session) }
+  }, 40_000)
 
   test("every request stayed under the project path and none went to /api", () => {
     expect(served.length).toBeGreaterThan(10)

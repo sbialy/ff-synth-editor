@@ -1,10 +1,10 @@
 // The page with no patch folder: the bundled default patches are listed, there is no star control at all, /api/ratings is never called, and a real
 // folder brings the normal list and the stars back. Headless Chrome like test/page.test.ts, skipped when Chrome is not installed (CHROME points at it).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { readManifest } from "../server/defaults"
+import { DEFAULTS_DIR, readManifest } from "../server/defaults"
 import { startServer } from "../server/index"
 import { Cdp } from "./cdp"
 import { ensureBuilt } from "./helpers"
@@ -113,5 +113,34 @@ describe.skipIf(!existsSync(CHROME))("page without a patch folder", () => {
     await evaluate(`(() => { document.getElementById('dir').value = ''; document.getElementById('setdir').click() })()`)
     await until(`[...document.querySelectorAll('#patches option')].map((o) => o.value).join('|') === ${JSON.stringify(m.engines.ACD.join("|"))}`, "the defaults again")
     expect(await evaluate(`document.getElementById('stars').hidden`)).toBe(true)
+  })
+
+  test("the stock list stays with a folder set: switch the Source, open a stock patch, Save writes into the folder's Patches/<ENGINE>/", async () => {
+    const card = mkdtempSync(join(tmpdir(), "poly-editor-card-")) // stands in for the SD card
+    mkdirSync(join(card, "Patches"))
+    try {
+      await evaluate(`(() => { document.getElementById('dir').value = ${JSON.stringify(card)}; document.getElementById('setdir').click() })()`)
+      await until(`document.getElementById('source').value === 'folder' && document.querySelectorAll('#patches option').length === 1 && document.getElementById('patches').options[0].value === ''`, "the empty card list")
+      expect(await evaluate(`document.getElementById('save').title`)).toContain(join(card, "Patches"))
+      await evaluate(`(() => { const s = document.getElementById('source'); s.value = 'stock'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+      await until(`[...document.querySelectorAll('#patches option')].map((o) => o.value).join('|') === ${JSON.stringify(m.engines.ACD.join("|"))}`, "the stock list with the folder set")
+      expect(await evaluate(`document.getElementById('dir').value`)).toBe(card)
+      const name = m.engines.ACD[0]
+      await evaluate(`(() => { const s = document.getElementById('patches'); s.value = ${JSON.stringify(name)}; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+      await until(`document.getElementById('name').value === ${JSON.stringify(name)}`, name + " to load")
+      await evaluate(`(() => { document.getElementById('name').value = 'From Stock'; document.getElementById('save').click() })()`)
+      await until(`document.getElementById('status').textContent.startsWith('Saved ')`, "the save")
+      expect(existsSync(join(card, "Patches", "ACD", "From Stock.patch"))).toBe(true)
+      expect(existsSync(join(DEFAULTS_DIR, "ACD", "From Stock.patch"))).toBe(false)
+      await until(`document.getElementById('source').value === 'folder' && document.getElementById('patches').value === 'From Stock'`, "the saved patch in the folder list")
+    } finally { rmSync(card, { recursive: true, force: true }) }
+  })
+
+  test("with no folder Save asks for one and writes nothing", async () => {
+    await evaluate(`(() => { document.getElementById('dir').value = ''; document.getElementById('setdir').click() })()`)
+    await until(`document.getElementById('source').value === 'stock'`, "stock with no folder")
+    await evaluate(`(() => { document.getElementById('name').value = 'Nowhere'; document.getElementById('save').click() })()`)
+    await until(`document.getElementById('status').textContent.includes('Save needs a folder')`, "the message")
+    expect(await evaluate(`document.getElementById('save').title`)).toContain("Set a folder first")
   })
 })

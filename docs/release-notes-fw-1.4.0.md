@@ -14,7 +14,7 @@ This release matches tracker-ff 1.4.0. The page says so in its header.
 
 ALCO is new. Its wave file mode (A File, B File) plays the curated wave set the firmware release carries in the card's Waves folder (143 AKWF-FREE single cycle waves, CC0, bundled with the editor in `public/waves`, also on the static site). The two controls list the wave names, never numbers: Sine for no file, the file name for a wave, Missing for a number past the list and `? name` for a patch that stores a path the set does not have (the stored name is kept). A patch keeps the wave path it stores (field 101) on load and save, picking a wave in the editor writes its path next to the value. With no readable wave set the two controls are not listed. Randomize leaves them alone.
 
-34 ALCO presets (pads, leads, basses, one of each type and three paraphonic chord presets) come with the editor in the folder **Built-in presets** of the Folder box. The online editor does not have this folder.
+34 ALCO presets (pads, leads, basses, one of each type and three paraphonic chord presets) come with the editor and are always in the **Stock** list of the Patch box, next to the bundled default patches, whatever folder is set. The stock list is read-only: open a stock patch, change it and Save, it goes into your Folder (the card). The online editor has the bundled defaults only. In Chrome and Edge on the desktop it also has a **Choose folder** button: pick the SD card (or its Patches folder) and Save writes `Patches/<ENGINE>/<name>.patch` straight onto it, after a question when the file exists. Other browsers keep the download.
 
 ### Chords on ACD and JU6
 

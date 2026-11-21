@@ -1,6 +1,7 @@
 // FF SYNTH EDITOR server: Bun.serve on localhost, spawns poly_host and serves the single page in public/. PHZ and PLK (private source) are answered
 // from the wasm host with their runtime modules (server/host.ts, server/wasm-host.ts).
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises"
+import { readdirSync, statSync } from "node:fs"
 import { moduleRoute } from "./modules-routes"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -11,11 +12,11 @@ import { assertReleasable, firmware, firmwareInfo } from "./firmware"
 import { ENGINES, EXPERIMENTAL_ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES } from "./engines"
 import { resolveTyped, nudgeText } from "./typed"
 import { readRatings, writeRating, RatingError } from "./ratings"
-import { defaultPatchPath, DEFAULTS_DIR } from "./defaults"
+import { BUILTIN_PRESETS, DEFAULTS_DIR, defaultPatchPath, isStockPath, stockNames, stockPatchPath } from "./defaults"
 
 const publicDir = join(import.meta.dir, "../public")
-/** the built-in presets of the engines that have them (ALCO), laid out like a card: <folder>/<ENGINE>/<name>.patch */
-export const builtinPresets = join(import.meta.dir, "../presets/Patches")
+/** the built-in presets of the engines that have them (ALCO), laid out like a card: <folder>/<ENGINE>/<name>.patch. Part of the stock list, read-only (server/defaults.ts) */
+export const builtinPresets = BUILTIN_PRESETS
 
 /**
  * `release` is the published variant: Strict is on for good (the page has no toggle, render and live always run Strict) and only the engines of
@@ -30,10 +31,19 @@ class HttpError extends Error {
   }
 }
 
-/** Patch folder root: a path that already ends in an engine folder (…/Patches/ACD) is taken as its parent (any letter case: a card folder may be called acd). */
+/**
+ * Patch folder root, where <ENGINE>/<name>.patch lives. A path that already ends in an engine folder (…/Patches/ACD) is taken as its parent (any letter case: a
+ * card folder may be called acd). The card itself works too: a folder that holds a Patches folder (or is a mounted volume, /Volumes/<card>) saves into its Patches.
+ */
 export function patchRoot(dir: string): string {
   const d = resolve(dir)
-  return ENGINES.includes(basename(d).toUpperCase()) ? dirname(d) : d
+  if (ENGINES.includes(basename(d).toUpperCase())) return dirname(d)
+  if (basename(d).toLowerCase() === "patches") return d
+  try {
+    const inner = readdirSync(d).find((n) => n.toLowerCase() === "patches" && statSync(join(d, n)).isDirectory())
+    if (inner) return join(d, inner)
+  } catch {}
+  return /^\/Volumes\/[^/]+$/.test(d) ? join(d, "Patches") : d
 }
 
 function engineOfIn(v: unknown, allowed: readonly string[] = ENGINES): string {
@@ -62,6 +72,18 @@ async function defaultsFile(pathname: string): Promise<Response> {
   const path = parts.length === 2 && file?.endsWith(".patch") ? defaultPatchPath(engine, file.slice(0, -6)) : null
   if (!path) throw new HttpError(404, "not found")
   return new Response(Bun.file(path), { headers })
+}
+
+const stuckVolumes = new Map<string, number>() // path -> when it last did not answer
+/** Is `path` a directory? Asked in a child process with a deadline, so a hung mount costs one stuck child, never a thread of this server. */
+async function hasPatchesDir(path: string): Promise<boolean> {
+  const stuck = stuckVolumes.get(path)
+  if (stuck && Date.now() - stuck < 60_000) return false
+  const p = Bun.spawn(["/bin/test", "-d", path], { stdout: "ignore", stderr: "ignore" })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  // a child stuck in the kernel does not die on SIGKILL either, so its exit is never waited for past the deadline
+  const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => { stuckVolumes.set(path, Date.now()); p.kill(9); resolve(false) }, 1500) })
+  try { return await Promise.race([p.exited.then((code) => code === 0), late]) } finally { clearTimeout(timer) }
 }
 
 export async function startServer(opts: ServerOptions = {}) {
@@ -110,20 +132,23 @@ export async function startServer(opts: ServerOptions = {}) {
     }
   }
 
-  async function volumes(): Promise<{ name: string; path: string; hasPatches: boolean; builtin?: boolean }[]> {
-    const out: { name: string; path: string; hasPatches: boolean; builtin?: boolean }[] = []
+  async function volumes(): Promise<{ name: string; path: string; hasPatches: boolean }[]> {
+    const out: { name: string; path: string; hasPatches: boolean }[] = []
     try {
-      for (const v of await readdir("/Volumes")) {
-        const p = join("/Volumes", v, "Patches")
-        const has = await stat(p).then((s) => s.isDirectory(), () => false)
-        out.push({ name: v, path: p, hasPatches: has })
-      }
+      // every volume is asked at once, in its own short lived process and for at most 1.5 s: a card or a network disk that does not answer (a stat that never returns
+      // blocks its thread for good) must not stall the page or the server. It is listed without Patches and not asked again for a minute
+      const names = await readdir("/Volumes")
+      const has = await Promise.all(names.map((v) => hasPatchesDir(join("/Volumes", v, "Patches"))))
+      names.forEach((v, i) => out.push({ name: v, path: join("/Volumes", v, "Patches"), hasPatches: has[i] }))
     } catch {}
-    // the built-in presets of ALCO (ours, presets/Patches/<ENGINE>/*.patch, scripts/make-presets.ts) are offered as one more folder, after the cards. It is listed in
-    // the Folder box but never picked on its own (builtin: true, the page only opens it when asked), so the page with no folder still shows the bundled defaults.
-    // The release server offers nothing.
-    if (!release && (await stat(builtinPresets).then((s) => s.isDirectory(), () => false))) out.push({ name: "Built-in presets", path: builtinPresets, hasPatches: true, builtin: true })
+    // the built-in presets of ALCO (presets/Patches, scripts/make-presets.ts) are no folder here: they are part of the stock list (GET /api/stock), which is
+    // read-only, so a save can never land in the repo
     return out
+  }
+
+  /** Nothing is written into the stock folders (public/defaults, presets/Patches): pick the card folder instead. */
+  const refuseStock = (dir: string) => {
+    if (isStockPath(patchRoot(dir))) throw new HttpError(403, "that folder is the stock list, which is read-only: choose the SD card folder to save into")
   }
 
   async function handleApi(req: Request, url: URL): Promise<Response> {
@@ -146,12 +171,14 @@ export async function startServer(opts: ServerOptions = {}) {
         return json({ ...r, release, firmware: firmwareInfo(release), ...(mathInfo ? { math: mathInfo } : {}) })
       }
       case "GET /api/config":
-        return json({ dir: state.dir, volumes: await volumes() })
+        return json({ dir: state.dir, root: state.dir ? patchRoot(state.dir) : "", volumes: await volumes() })
       case "POST /api/config": {
         if (typeof body.dir !== "string") throw new HttpError(400, "dir missing")
         state.dir = body.dir
-        return json({ dir: state.dir, exists: await stat(patchRoot(state.dir)).then((s) => s.isDirectory(), () => false) })
+        return json({ dir: state.dir, root: state.dir ? patchRoot(state.dir) : "", exists: await stat(patchRoot(state.dir)).then((s) => s.isDirectory(), () => false) })
       }
+      case "GET /api/stock": // the stock patches of an engine, always listed whatever folder is set: the bundled defaults and the built-in presets. Read-only
+        return json({ names: stockNames(engineOf(url.searchParams.get("engine"))), readOnly: true })
       case "GET /api/patches": {
         const engine = engineOf(url.searchParams.get("engine"))
         const dir = url.searchParams.get("dir") ?? state.dir
@@ -167,6 +194,7 @@ export async function startServer(opts: ServerOptions = {}) {
         const engine = engineOf(body.engine)
         const dir = typeof body.dir === "string" && body.dir ? body.dir : state.dir
         if (!dir) throw new HttpError(400, "no patch folder set")
+        refuseStock(dir)
         try {
           return json({ ratings: await writeRating(join(patchRoot(dir), engine), safeName(body.name), body.stars) })
         } catch (e) {
@@ -204,11 +232,11 @@ export async function startServer(opts: ServerOptions = {}) {
       case "POST /api/load": {
         const engine = engineOf(body.engine)
         const dir = typeof body.dir === "string" && body.dir ? body.dir : state.dir
-        // bundled: true opens a patch of the default set (public/defaults), the list the page shows while no folder is set
+        // bundled: true opens a stock patch (the default set in public/defaults or a built-in preset), whatever folder is set
         let path: string | null
         if (body.bundled === true) {
-          path = defaultPatchPath(engine, safeName(body.name))
-          if (!path) throw new HttpError(404, "no such bundled patch")
+          path = stockPatchPath(engine, safeName(body.name))
+          if (!path) throw new HttpError(404, "no such stock patch")
         } else {
           if (!dir) throw new HttpError(400, "no patch folder set")
           path = join(patchRoot(dir), engine, safeName(body.name) + ".patch")
@@ -225,7 +253,8 @@ export async function startServer(opts: ServerOptions = {}) {
       case "POST /api/save": {
         const engine = engineOf(body.patch?.engine)
         const dir = typeof body.dir === "string" && body.dir ? body.dir : state.dir
-        if (!dir) throw new HttpError(400, "no patch folder set")
+        if (!dir) throw new HttpError(400, "no patch folder set: choose the card folder first (stock patches are read-only)")
+        refuseStock(dir)
         const path = join(patchRoot(dir), engine, safeName(body.name) + ".patch")
         if (!body.overwrite && (await stat(path).then(() => true, () => false))) throw new HttpError(409, "exists")
         return json(await host.request({ cmd: "save", path, patch: body.patch }))
