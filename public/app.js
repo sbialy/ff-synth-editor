@@ -889,18 +889,46 @@ function staticFiles() {
   $("load").after(btn, pick)
   $("save").textContent = CARD ? "Save" : "Save file"; $("save").title = "Download the patch as <name>.patch (copy it to Patches/<ENGINE>/ on the card)"
 }
-async function openFile(file) {
+// a .patch file from the disk (Open file button, or dropped on the page): decoded by the host (wasm in the static site, POST /api/open on the server), nothing is
+// changed unless it decodes. A file of another engine switches to it. The server never writes a dropped file, so stock stays read-only
+async function decodeFile(file) {
+  if (STATIC) return (await staticApi()).openPatchFile(file)
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.length > 64 * 1024) throw new Error("this is not a .patch file (too big)")
+  let bin = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return api("POST", "/api/open", { bytes: btoa(bin) })
+}
+async function openFile(file, note = "") {
   const name = file.name.replace(/\.patch$/i, "").slice(0, 64)
   try {
-    const r = await (await staticApi()).openPatchFile(file)
+    const r = await decodeFile(file)
     if (st.dirty && !(await askDiscard(name)).ok) return
     if (r.engine !== st.engine) await selectEngine(r.engine)
     st.patch = r.patch; st.dirty = false; resetHistory({ kind: "patch", name })
     st.macroValues = neutralMacros()
     renderMacroLabels(); liveSwap(); await refresh()
     $("name").value = name; loader.setCurrent(null); patchCombo?.sync()
-    status(r.warnings?.length ? `Opened ${file.name}. Warning: ${r.warnings.join("; ")}` : `Opened ${file.name} (${r.size} bytes)`, r.warnings?.length ? "warn" : "")
+    status(r.warnings?.length ? `Opened ${file.name}. Warning: ${r.warnings.join("; ")}${note}` : `Opened ${file.name} (${r.size} bytes)${note}`, r.warnings?.length ? "warn" : "")
   } catch (e) { status(`Open of ${file.name} failed: ${e.message}`, "err") }
+}
+// ---- drop .patch files anywhere on the page: the first one is opened as Open file does, any more are ignored and the status line says so
+{
+  const veil = $("dropveil"); let depth = 0
+  const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files")
+  const clear = () => { depth = 0; veil.hidden = true }
+  window.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; e.preventDefault(); depth++; veil.hidden = false })
+  window.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy" })
+  window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--depth <= 0) clear() })
+  window.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return
+    e.preventDefault(); clear()
+    const files = [...e.dataTransfer.files]
+    const patches = files.filter((f) => /\.patch$/i.test(f.name))
+    if (!patches.length) { status(`${files[0]?.name ?? "That"} is not a .patch file, nothing was loaded`, "err"); return }
+    const skipped = files.length - 1
+    openFile(patches[0], skipped > 0 ? ` - ${files.length} files dropped, only the first .patch was loaded` : "")
+  })
 }
 async function downloadPatch(typed) {
   const name = saveName(typed) // what the file is really called: the name box shows it too, so the status line and the file agree

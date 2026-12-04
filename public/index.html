@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FF SYNTH EDITOR</title>
+<script>if (self !== top) document.documentElement.classList.add("embedded") /* framed (the tracker-ff site): set before the first paint */</script>
 <style>
   /* Faceplate: a putty coloured front panel with silkscreen labels, a charcoal top rail and keybed, olive LCD windows for every
      readout, one orange signal colour for what is engaged. Plain CSS, system fonts only. */
@@ -28,6 +29,12 @@
   [hidden] { display:none !important; }
   .dim { color:var(--ink-dim); } .warn { color:var(--warn); } .eonly { font-style:italic; }
   .small, label.small { font:700 12px/1 var(--f-label); text-transform:uppercase; letter-spacing:.1em; color:var(--ink-dim); }
+
+  /* framed in the tracker-ff site: the dark parts take the site's top bar colour and rule colour, the standalone editor is untouched */
+  html.embedded { --chassis:#1b1e2e; --chassis-2:#262a40; --chassis-line:#343a58; }
+  html.embedded header { border-bottom-color:#343a58; } html.embedded .keybed { border-top-color:#343a58; }
+  html.embedded .filebar input, html.embedded .filebar select, html.embedded .filebar button:not(.primary) { background:#141726; }
+  html.embedded .engines button { border-bottom-color:#12141f; } html.embedded .engines button.on { background:#303653; }
 
   /* controls on the plate */
   main button, main select, main input[type=text], main input[type=number], dialog button {
@@ -202,6 +209,8 @@
   .key.b { background:linear-gradient(#34393c,#0f1112); height:58px; width:24px; z-index:2; border:1px solid #000; border-top:none; border-radius:0 0 3px 3px; box-shadow:inset 0 -5px 0 rgba(255,255,255,.07), 0 3px 4px rgba(0,0,0,.5); }
   .key.down { background:var(--signal) !important; color:var(--on-signal); }
 
+  #dropveil { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:rgba(20,23,26,.55); border:4px dashed var(--signal); pointer-events:none; }
+  #dropveil[hidden] { display:none; } #dropveil span { background:var(--face); color:var(--ink); border:2px solid var(--ink); border-radius:8px; padding:16px 26px; font:700 20px/1.2 var(--f-label); }
   #discard { background:var(--face); color:var(--ink); border:2px solid var(--ink); border-radius:8px; padding:18px 20px; max-width:420px; }
   #discard::backdrop { background:rgba(20,23,26,.6); } #discard p { margin:0 0 10px; } #discard label { display:block; margin:0 0 14px; color:var(--ink-dim); } #discard .row { justify-content:flex-end; }
 
@@ -216,7 +225,11 @@
   @media (max-height:760px), (max-width:1100px) { html { scroll-padding:0; } header, .keybed { position:static; } }
   @media (max-width:1100px) { .deck, .inscols { grid-template-columns:1fr; } header { grid-template-columns:1fr; } .fwbox { justify-content:flex-start; } }
   @media (max-width:900px) { .macros { grid-template-columns:repeat(3, minmax(100px,1fr)); } }
-  @media (max-width:560px) { .macros { grid-template-columns:repeat(2, 1fr); } .sections { grid-template-columns:1fr; } .param { grid-template-columns:84px 1fr 100px 20px; } header h1 { font-size:24px; white-space:normal; } #dir, #name { width:100%; } }
+  @media (max-width:560px) { .macros { grid-template-columns:repeat(2, 1fr); } .sections { grid-template-columns:1fr; } .param { grid-template-columns:84px 1fr 100px 20px; } header h1 { font-size:24px; white-space:normal; }
+    /* the Folder / Patch / Save as rows wrap inside the screen width, the fields take what is left, the controls are tap sized */
+    .filebar { gap:10px 22px; } .filebar .grp { flex-wrap:wrap; gap:8px; width:100%; } .filebar label.small { flex:0 0 56px; white-space:nowrap; }
+    .filebar input[type=text], .filebar select, .filebar button { min-height:40px; } .filebar button { white-space:nowrap; }
+    #dir, #name { flex:1 1 140px; width:auto; min-width:0; } .combo { flex:1 1 120px; min-width:0; } #patchsearch { width:100%; } }
   @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 </style>
 </head>
@@ -322,6 +335,7 @@
 </main>
 <footer class="legal">Not affiliated with or endorsed by Polyend.</footer>
 <footer class="keybed"><div class="keys" id="keys"></div></footer>
+<div id="dropveil" hidden><span>Drop .patch to load</span></div>
 <dialog id="discard">
   <p id="discardmsg"></p>
   <label><input type="checkbox" id="discardquiet"> Don't ask again this session</label>

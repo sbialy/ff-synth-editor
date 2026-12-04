@@ -2,7 +2,7 @@
 // discard confirm works, the polyphony select and a faked Web MIDI device drive the streaming host through the page's own code.
 // Skipped when Chrome is not installed (set CHROME to point at it).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startServer } from "../server/index"
@@ -604,6 +604,73 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`if (window.__realFetch) { window.fetch = window.__realFetch; delete window.__realFetch }`)
     }
   })
+  const status = () => evaluate("document.getElementById('status').textContent") as Promise<string>
+  // a synthetic drag of files over the window and a drop (what the browser does with files dragged from the desktop)
+  const dropFiles = (files: { name: string; bytes: Uint8Array }[], over = true) => evaluate(`(() => {
+    const dt = new DataTransfer()
+    for (const f of ${JSON.stringify(files.map((f) => ({ name: f.name, bytes: [...f.bytes] })))}) dt.items.add(new File([Uint8Array.from(f.bytes)], f.name))
+    const fire = (type) => { const e = new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }
+    const entered = fire('dragenter'); fire('dragover')
+    window.__dropVeil = { prevented: entered, shown: !document.getElementById('dropveil').hidden }
+    if (!${over}) { fire('dragleave'); window.__dropVeil.afterLeave = !document.getElementById('dropveil').hidden; return true }
+    window.__dropVeil.drop = fire('drop'); window.__dropVeil.afterDrop = !document.getElementById('dropveil').hidden
+    return true })()`)
+  test("dropping .patch files on the page loads the first one: engine switch, params, name, a visible drop hint that clears", async () => {
+    const root = join(import.meta.dir, "..")
+    const fat = join(root, "public/defaults/FAT"), name = readdirSync(fat).filter((n) => n.endsWith(".patch")).sort()[0]
+    const bytes = new Uint8Array(readFileSync(join(fat, name)))
+    const other = readdirSync(fat).filter((n) => n.endsWith(".patch")).sort()[1]
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.querySelector('#engines button.on').dataset.engine === 'ACD'`, "ACD selected")
+    await evaluate(`document.getElementById('init').click(), true`)
+    // dragging over the window shows the hint, leaving it clears it and nothing loads
+    await dropFiles([{ name, bytes }], false)
+    expect(await evaluate("window.__dropVeil")).toMatchObject({ prevented: true, shown: true, afterLeave: false })
+    expect(await evaluate("document.querySelector('#dropveil').textContent")).toBe("Drop .patch to load")
+    expect(await evaluate("document.querySelector('#engines button.on').dataset.engine")).toBe("ACD")
+    // a drop of two files: the first one loads (FAT, so the engine switches), the toast says the other was not
+    await dropFiles([{ name, bytes }, { name: other, bytes: new Uint8Array(readFileSync(join(fat, other))) }])
+    expect(await evaluate("window.__dropVeil")).toMatchObject({ prevented: true, shown: true, drop: true, afterDrop: false })
+    await until(`document.getElementById('status').textContent.startsWith('Opened')`, "the dropped patch opened")
+    expect(await evaluate("document.querySelector('#engines button.on').dataset.engine")).toBe("FAT")
+    expect(await evaluate("document.getElementById('name').value")).toBe(name.replace(/\.patch$/, ""))
+    expect(await status()).toMatch(/2 files dropped, only the first \.patch was loaded/)
+    expect(await evaluate("document.getElementById('dirtymark').textContent")).toBe("")
+    // the params are the file's (not FAT's init), and a drop never reaches a server write: the stock file is untouched
+    const dropped = await evaluate(`JSON.stringify([...document.querySelectorAll('.param input')].map((i) => i.value))`)
+    await evaluate(`document.getElementById('init').click(), true`)
+    await until(`document.getElementById('status').textContent === 'Init patch'`, "the init patch")
+    await sleep(200)
+    expect(await evaluate(`JSON.stringify([...document.querySelectorAll('.param input')].map((i) => i.value))`)).not.toBe(dropped)
+    expect(new Uint8Array(readFileSync(join(fat, name)))).toEqual(bytes)
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.querySelector('#engines button.on').dataset.engine === 'ACD'`, "ACD selected again")
+  }, 30_000)
+  test("dropping a bad file leaves the patch alone and says why: not a .patch, a wrong size, a patch that does not decode", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.querySelector('#engines button.on').dataset.engine === 'ACD'`, "ACD selected")
+    await evaluate(`document.getElementById('init').click(), true`)
+    await until(`document.getElementById('status').textContent === 'Init patch'`, "the init patch")
+    await sleep(200)
+    const params = () => evaluate(`JSON.stringify([...document.querySelectorAll('.param input')].map((i) => i.value))`)
+    const eng = () => evaluate("document.querySelector('#engines button.on').dataset.engine")
+    const name0 = await evaluate("document.getElementById('name').value")
+    const p0 = await params()
+    await dropFiles([{ name: "notes.txt", bytes: new TextEncoder().encode("hello") }])
+    await until(`document.getElementById('status').textContent.includes('is not a .patch file')`, "the not-a-patch message")
+    expect(await evaluate("document.getElementById('status').className")).toBe("err")
+    await dropFiles([{ name: "huge.patch", bytes: new Uint8Array(70_000) }])
+    await until(`document.getElementById('status').textContent.startsWith('Open of huge.patch failed')`, "the size message")
+    expect(await status()).toMatch(/too big/)
+    await dropFiles([{ name: "junk.patch", bytes: new TextEncoder().encode("this is not a patch") }])
+    await until(`document.getElementById('status').textContent.startsWith('Open of junk.patch failed')`, "the decode message")
+    expect(await evaluate("document.getElementById('status').className")).toBe("err")
+    expect(await eng()).toBe("ACD")
+    expect(await params()).toBe(p0)
+    expect(await evaluate("document.getElementById('name').value")).toBe(name0)
+    // an ordinary file drag that carries no files (text selected and dragged) is left to the browser
+    expect(await evaluate(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'x'); const e = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })()`)).toBe(false)
+  }, 30_000)
   testPrivate("PHZ", "PLK")("release mode page: no Strict box, the 19 firmware engines, nothing about editor-only extras, a file of another engine is refused politely", async () => {
     const { copyFileSync, mkdirSync } = await import("node:fs")
     const relDir = mkdtempSync(join(tmpdir(), "poly-editor-rel-page-"))

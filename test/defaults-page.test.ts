@@ -38,7 +38,7 @@ describe.skipIf(!existsSync(CHROME))("page without a patch folder", () => {
     dir = mkdtempSync(join(tmpdir(), "poly-editor-defpage-"))
     profile = mkdtempSync(join(tmpdir(), "poly-editor-chrome-"))
     await ensureBuilt()
-    srv = await startServer({ port: 0, dir: "" })
+    srv = await startServer({ port: 0, dir: "", volumesRoot: mkdtempSync(join(tmpdir(), "poly-editor-novolumes-")) }) // an empty volumes root: no mounted card is picked up
     const meta = await (await fetch(srv.url + "/api/meta/ACD")).json()
     const save = await fetch(srv.url + "/api/save", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ dir, name: "Mine", patch: meta.init }) })
     expect(save.status).toBe(200)

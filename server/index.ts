@@ -1,6 +1,6 @@
 // FF SYNTH EDITOR server: Bun.serve on localhost, spawns poly_host and serves the single page in public/. PHZ and PLK (private source) are answered
 // from the wasm host with their runtime modules (server/host.ts, server/wasm-host.ts).
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { readdirSync, statSync } from "node:fs"
 import { moduleRoute } from "./modules-routes"
 import { tmpdir } from "node:os"
@@ -23,7 +23,7 @@ export const builtinPresets = BUILTIN_PRESETS
  * the firmware release image exist (no Pluck, no Hand-Type, nothing the tag lacks). Default is dev mode, for testing new firmware. It is chosen
  * by the process that serves, `POLY_RELEASE=1` or the option, never by anything a page visitor sends.
  */
-export type ServerOptions = { port?: number; hostname?: string; binary?: string; dir?: string; release?: boolean; allowedHosts?: string[] }
+export type ServerOptions = { port?: number; hostname?: string; binary?: string; dir?: string; release?: boolean; allowedHosts?: string[]; volumesRoot?: string }
 
 class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -137,9 +137,10 @@ export async function startServer(opts: ServerOptions = {}) {
     try {
       // every volume is asked at once, in its own short lived process and for at most 1.5 s: a card or a network disk that does not answer (a stat that never returns
       // blocks its thread for good) must not stall the page or the server. It is listed without Patches and not asked again for a minute
-      const names = await readdir("/Volumes")
-      const has = await Promise.all(names.map((v) => hasPatchesDir(join("/Volumes", v, "Patches"))))
-      names.forEach((v, i) => out.push({ name: v, path: join("/Volumes", v, "Patches"), hasPatches: has[i] }))
+      const root = opts.volumesRoot ?? "/Volumes" // the option is for tests: a page test must not see the volumes mounted on the machine it runs on
+      const names = await readdir(root)
+      const has = await Promise.all(names.map((v) => hasPatchesDir(join(root, v, "Patches"))))
+      names.forEach((v, i) => out.push({ name: v, path: join(root, v, "Patches"), hasPatches: has[i] }))
     } catch {}
     // the built-in presets of ALCO (presets/Patches, scripts/make-presets.ts) are no folder here: they are part of the stock list (GET /api/stock), which is
     // read-only, so a save can never land in the repo
@@ -248,6 +249,24 @@ export async function startServer(opts: ServerOptions = {}) {
           const other = release && e instanceof HostError ? /file is a (\S+) patch/.exec(e.message)?.[1] : undefined
           if (other && !served.includes(other)) throw new HttpError(422, "this patch file is for an engine that is not available here")
           throw e
+        }
+      }
+      case "POST /api/open": { // a .patch dropped on the page: its bytes (base64) go through the same host load as a file of a folder, via a private temp file. Nothing is written to any patch folder
+        if (typeof body.bytes !== "string" || body.bytes.length > 100_000) throw new HttpError(400, "this is not a .patch file (too big)")
+        const bytes = Buffer.from(body.bytes, "base64")
+        if (!bytes.length) throw new HttpError(400, "this is not a .patch file (empty)")
+        const tmp = await mkdtemp(join(tmpdir(), "poly-editor-"))
+        try {
+          const path = join(tmp, "dropped.patch")
+          await writeFile(path, bytes)
+          return json(await host.request({ cmd: "load", path }))
+        } catch (e) {
+          const other = release && e instanceof HostError ? /file is a (\S+) patch/.exec(e.message)?.[1] : undefined
+          if (other && !served.includes(other)) throw new HttpError(422, "this patch file is for an engine that is not available here")
+          if (e instanceof HostError) throw new HttpError(422, e.message)
+          throw e
+        } finally {
+          await rm(tmp, { recursive: true, force: true })
         }
       }
       case "POST /api/save": {

@@ -213,6 +213,67 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     await until(`document.getElementById('status').textContent.startsWith('Open of bogus.patch failed')`, "the refusal")
   })
 
+  const dropFiles = (files: { name: string; bytes: Uint8Array }[]) => evaluate(`(() => {
+    const dt = new DataTransfer()
+    for (const f of ${JSON.stringify(files.map((f) => ({ name: f.name, bytes: [...f.bytes] })))}) dt.items.add(new File([Uint8Array.from(f.bytes)], f.name))
+    const fire = (type) => { const e = new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }
+    const entered = fire('dragenter'); fire('dragover')
+    window.__dropVeil = { prevented: entered, shown: !document.getElementById('dropveil').hidden }
+    window.__dropVeil.drop = fire('drop'); window.__dropVeil.afterDrop = !document.getElementById('dropveil').hidden
+    return true })()`)
+  const params = () => evaluate(`JSON.stringify([...document.querySelectorAll('.param input')].map((i) => i.value))`) as Promise<string>
+
+  test("dropping a .patch file on the static page loads it through the wasm codec: engine switch, params, name, the drop hint clears", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD selected")
+    await evaluate(`document.getElementById('init').click(), true`)
+    await until(`document.getElementById('status').textContent === 'Init patch'`, "the init patch")
+    await sleep(200)
+    const fat = join(root, "public/defaults/FAT"), name = readdirFirst("FAT")
+    const bytes = new Uint8Array(readFileSync(join(fat, name)))
+    await dropFiles([{ name, bytes }, { name: "second.patch", bytes }])
+    expect(await evaluate("window.__dropVeil")).toMatchObject({ prevented: true, shown: true, drop: true, afterDrop: false })
+    expect(await evaluate("document.getElementById('dropveil').textContent")).toBe("Drop .patch to load")
+    await until(`document.getElementById('status').textContent.startsWith('Opened')`, "the dropped file opened")
+    expect(await evaluate("document.getElementById('engname').textContent")).toBe("FAT")
+    expect(await evaluate("document.getElementById('name').value")).toBe(name.replace(/\.patch$/, ""))
+    expect(await status()).toMatch(/2 files dropped, only the first \.patch was loaded/)
+    const dropped = await params()
+    // the same file through Open file gives the same params (one loader), and Save still downloads the dropped bytes
+    await evaluate(`document.getElementById('init').click(), true`)
+    await until(`document.getElementById('status').textContent === 'Init patch'`, "the init patch")
+    await sleep(200)
+    expect(await params()).not.toBe(dropped)
+    await openFile(join(fat, name))
+    await until(`document.getElementById('status').textContent.startsWith('Opened')`, "the file opened")
+    await sleep(200)
+    expect(await params()).toBe(dropped)
+    await evaluate(`window.__lastDownload = null, document.getElementById('name').value = 'Dropped Save', document.getElementById('save').click(), true`)
+    await until("window.__lastDownload", "the download")
+    expect(Buffer.from(((await evaluate("window.__lastDownload")) as { bytes: number[] }).bytes).equals(Buffer.from(bytes))).toBe(true)
+  }, 30_000)
+
+  test("dropping a bad file on the static page keeps the current patch and says why", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD selected")
+    await evaluate(`document.getElementById('init').click(), true`)
+    await until(`document.getElementById('status').textContent === 'Init patch'`, "the init patch")
+    await sleep(200)
+    const p0 = await params(), name0 = await evaluate("document.getElementById('name').value")
+    await dropFiles([{ name: "readme.txt", bytes: new TextEncoder().encode("hi") }])
+    await until(`document.getElementById('status').textContent.includes('is not a .patch file')`, "the not-a-patch message")
+    await dropFiles([{ name: "huge.patch", bytes: new Uint8Array(70_000) }])
+    await until(`document.getElementById('status').textContent.startsWith('Open of huge.patch failed')`, "the size message")
+    expect(await status()).toMatch(/too big/)
+    await dropFiles([{ name: "junk.patch", bytes: new TextEncoder().encode("not a patch at all") }])
+    await until(`document.getElementById('status').textContent.startsWith('Open of junk.patch failed')`, "the decode message")
+    expect(await evaluate("document.getElementById('status').className")).toBe("err")
+    expect(await evaluate("document.getElementById('engname').textContent")).toBe("ACD")
+    expect(await params()).toBe(p0)
+    expect(await evaluate("document.getElementById('name').value")).toBe(name0)
+    expect(served.some((u) => u.includes("/api"))).toBe(false) // no server on this site
+  }, 30_000)
+
   test("switching the engine clears the Save as name and an engine without bundled defaults gets a hint that fits a page with no folder", async () => {
     const engine = (JSON.parse(readFileSync(join(root, "public/defaults/index.json"), "utf8")).engines as Record<string, string[]>)
     const bare = ((await evaluate(`[...document.querySelectorAll('#engines button')].map((b) => b.dataset.engine)`)) as string[]).find((e) => !engine[e]?.length)!
