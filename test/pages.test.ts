@@ -136,7 +136,7 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     for (const n of ["A File", "B File"]) {
       expect(await evaluate(`${row(n)}.querySelector('select').options.length`)).toBe(144)
       expect(await evaluate(`${row(n)}.querySelector('select').selectedOptions[0].textContent`)).toBe("Sine")
-      expect(await evaluate(`${row(n)}.querySelector('select').disabled`)).toBe(false)
+      expect(await evaluate(`${row(n)}.querySelector('select').disabled`)).toBe(true) // Init's oscillators are not of type Wave
     }
     // the page's own host (static-api.js, main thread): the file at the index is heard, the sine is not the file
     const rms = async (fileValue: number) => evaluate(`(async () => {
@@ -165,6 +165,37 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     expect(served.some((u) => u === `/${SITE}/waves/MANIFEST.txt`)).toBe(true)
     expect(served.some((u) => u.startsWith("/waves/"))).toBe(false)
     // back to a clean ACD (the picks above are unsaved edits, the next test opens a file)
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD selected again")
+  }, 60_000)
+
+  test.skipIf(!modulesDir)("ALCO File is disabled unless the oscillator type is Wave, and a roll picks Files only for Wave oscillators, the same ones for the same seed", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="ALCO"]').click(), true`)
+    await until(`document.querySelector('#engines button[data-engine="ALCO"]').classList.contains('on') && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO selected")
+    const sel = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}').querySelector('select')`
+    const pick = (n: string, v: string) => evaluate(`(() => { const s = ${sel(n)}; s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    expect(await evaluate(`${sel("A File")}.disabled`)).toBe(true)
+    await pick("A Wave", "10")
+    await until(`!${sel("A File")}.disabled`, "A File enabled on a Wave oscillator")
+    await pick("A File", "5")
+    await until(`${sel("A File")}.selectedOptions[0].textContent === 'AKWF_0451'`, "the fifth wave")
+    await pick("A Wave", "2")
+    await until(`${sel("A File")}.disabled`, "A File disabled on a Saw")
+    expect(await evaluate(`${sel("A File")}.selectedOptions[0].textContent`)).toBe("AKWF_0451") // the stored name stays
+    const roll = async (seed: string) => {
+      await evaluate(`(() => { const f = document.getElementById('randseed'); f.value = '${seed}'; f.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('randamt').value = '100'; document.getElementById('randamt').dispatchEvent(new Event('input', { bubbles: true })) })()`)
+      await evaluate(`document.getElementById('status').textContent = '', document.getElementById('randgo').click(), true`)
+      await until(`document.getElementById('status').textContent.includes('seed ${seed}')`, "rolled " + seed)
+      await sleep(150)
+      return evaluate(`(() => ({ at: ${sel("A Wave")}.value, bt: ${sel("B Wave")}.value, a: ${sel("A File")}.value, b: ${sel("B File")}.value, ad: ${sel("A File")}.disabled, bd: ${sel("B File")}.disabled }))()`) as Promise<any>
+    }
+    const none = await roll("2-0000-0000-0000-1X") // neither oscillator ends on Wave: the stored file stays
+    expect([none.a, none.b, none.ad, none.bd]).toEqual(["5", "0", true, true])
+    const both = await roll("2-0000-0000-0007-7D")
+    expect([both.at, both.bt, both.a, both.b, both.ad, both.bd]).toEqual(["10", "9", "97", "120", false, false])
+    await pick("A File", "3"); await pick("B File", "4")
+    const again = await roll("2-0000-0000-0007-7D")
+    expect([again.a, again.b]).toEqual(["97", "120"])
     await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
     await until(`document.getElementById('engname').textContent === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD selected again")
   }, 60_000)

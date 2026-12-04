@@ -10,18 +10,18 @@ import { MIXERS, emptyState, normalizeState, defaults as insertDefaults, clampPa
 import { sends as SEND_GAINS, levels as LEVEL_GAINS, limiter as LIMITER_STEPS } from "/fx-tables.js"
 import { K_STEPS, isTypingTarget, macroText, fmtNum, MACRO_DECIMALS, nextTextPosition, parseNumber, parsePlain, parseDb, parseMilli, stepsOf, movePosition, attachArrows, attachNativeArrows, attachValueEdit } from "/valuefield.js"
 import { isWaveParam, loadWaveSet, waveLabel, refInForce, pickWave, waveListHas, cutName } from "/waves.js"
+import { waveSlots } from "/wavepick.js"
 import { rollSettings, describeSettings, applyRoll, buildRecipe, encodeRecipe, encodeRollCode, decodeCode, replaySteps, diffEdits, shortHash, resultWarning, firmwareWarning } from "/recipe.js"
 
 // The curated wave set the page bundles (public/waves, public/waves.js): ALCO's A File and B File are lists of its wave names, never numbers (the wording of the
-// firmware's own editor). With no usable wave (the files cannot be read or fail their sha256) the two rows are not listed at all, as the firmware does. Randomize
-// leaves them alone: a wave file is a deliberate choice.
+// firmware's own editor). With no usable wave (the files cannot be read or fail their sha256) the two rows are not listed at all, as the firmware does. A roll
+// picks them (public/wavepick.js) only for an oscillator whose type is Wave, and a File row is disabled while its oscillator is any other type.
 const wavesState = { set: null, problem: "" }
 const wavesReady = loadWaveSet(async (name) => {
   const r = await fetch("waves/" + name)
   if (!r.ok) throw new Error(`waves/${name}: ${r.status}`)
   return new Uint8Array(await r.arrayBuffer())
 }).then((set) => { wavesState.set = set }, (e) => { wavesState.set = null; wavesState.problem = String(e?.message ?? e) })
-const waveIndexes = (meta) => (meta?.params ?? []).flatMap((p, i) => (isWaveParam(p) ? [i] : []))
 const $ = (id) => document.getElementById(id)
 // The static site (GitHub Pages, scripts/pages.ts marks its index.html with data-static="1"): no server. The /api requests are answered in the page by the
 // wasm host (static-api.js, a file only that build has), live audio runs the host in the AudioWorklet (worklet-static.js), files are opened and downloaded.
@@ -237,6 +237,9 @@ function paintWave(id, e) {
     const o = document.createElement("option"); o.value = "x"; o.dataset.extra = "1"; o.textContent = waveLabel(value, ref, names); sel.append(o); sel.value = "x"
   } else sel.value = String(at)
   e.val.textContent = ""
+  // The file only matters while the oscillator's type is Wave: any other type greys the list (it keeps showing the stored name) until the type goes back to Wave
+  const w = waveSlots(st.meta).find((x) => x.file === id)
+  sel.disabled = !!w && Math.round(st.patch.values[w.type] ?? w.typeDef) !== w.wave
 }
 async function setWave(id, v) {
   const k = Number(v)
@@ -396,7 +399,7 @@ $("randunlock").onclick = () => { delete lockStore[st.engine]; writeJson("poly-e
 $("randlast").onclick = () => { if ($("randlast").dataset.seed) $("randseed").value = $("randlast").dataset.seed }
 
 // What the panel says now, as the settings of a roll (seed null: the field is blank).
-const controls = (seed, algo = ALGO) => rollSettings(st.meta, { seed: seed ?? 0n, algo, amount: Number($("randamt").value), sections: [...rand.sections], locks: new Set([...locksOf(st.engine), ...waveIndexes(st.meta)]), macros: $("randmacros").checked })
+const controls = (seed, algo = ALGO) => rollSettings(st.meta, { seed: seed ?? 0n, algo, amount: Number($("randamt").value), sections: [...rand.sections], locks: locksOf(st.engine), macros: $("randmacros").checked })
 // Put the panel back to the settings of a step (null: the base, no roll has produced this state: seed field and last seed are cleared).
 function applyControls(s) {
   const last = $("randlast")
@@ -500,7 +503,7 @@ async function doRandomize() {
     const seed = parsed?.seed ?? newSeed(), algo = parsed?.algo ?? ALGO
     const settings = controls(seed, algo), code = formatSeed(seed, algo)
     $("randlast").textContent = `seed ${code}`; $("randlast").dataset.seed = code; seedMessage("")
-    const { plan, patch } = applyRoll(st.meta, st.patch, settings)
+    const { plan, patch } = applyRoll(st.meta, st.patch, settings, wavesState.set?.names ?? null)
     if (!plan.touched) { status(plan.percent === 0 ? "Amount is 0%: nothing to change" : "Nothing to randomize: every section is off or every parameter is locked", "warn"); return }
     // The same seed on the same patch at the same settings always lands on the same values (at Amount 100% on the same targets), so rolling it
     // again is a no-op. Say so instead of reporting a roll that changed nothing, and keep it out of the history.
@@ -617,7 +620,7 @@ async function replayRecipe(code) {
       warn = `Warning: the recipe starts from the patch ${code.base.name} (hash ${code.base.hash}) but ${warn || "it is not the loaded patch"}. Replaying from ${base.kind === "patch" ? base.name : "Init"} instead, so the sound will differ.`
     }
   }
-  const { entries, patch } = replaySteps(st.meta, basePatch, code.steps)
+  const { entries, patch } = replaySteps(st.meta, basePatch, code.steps, wavesState.set?.names ?? null)
   if (!warn) warn = resultWarning(code, await patchHex(patch)) ?? ""
   warn = [firmwareWarning(code, st.firmware.tag), warn].filter(Boolean).join(" ")
   st.patch = patch; st.macroValues = neutralMacros()

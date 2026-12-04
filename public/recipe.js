@@ -21,6 +21,8 @@
 // does not depend on how the original was reached. Format 1 (the numeric seeds of the first round) was never shared and is not read.
 import { randomize, applyPlan, ALGO, ALGORITHMS, sectionNames, unknownAlgo } from "./randomize.js"
 import { formatSeed, parseSeedCode, toSeed } from "./seed.js"
+import { waveFileSlots, pickWaves } from "./wavepick.js"
+import { pickWave } from "./waves.js"
 
 export const RECIPE_FORMAT = 2
 export const RECIPE_PREFIX = "polyrec."
@@ -94,11 +96,21 @@ export function describeSettings(meta, s) {
 
 /**
  * Roll once and return the new patch (synchronous, no host: the knob curves are the frozen ones of public/curve.js).
+ * The wave file parameters (ALCO A File, B File) are locked for the frozen algorithm and picked by public/wavepick.js instead, from the same seed, for the
+ * oscillators whose type is Wave after the roll. `waveNames` is the sorted names of the wave set (null: no set, the files are left alone). Locks that
+ * list a file parameter (the rolls of before the files were rolled all do) keep it as it is.
  * @returns { plan, patch }
  */
-export function applyRoll(meta, patch, settings) {
-  const plan = randomize(meta, patch, { algo: settings.algo, percent: settings.amount, seed: settings.seed, sections: settings.sections ?? undefined, locks: settings.locks, macros: settings.macros })
-  return { plan, patch: applyPlan(patch, plan) }
+export function applyRoll(meta, patch, settings, waveNames = null) {
+  const files = waveFileSlots(meta)
+  const plan = randomize(meta, patch, { algo: settings.algo, percent: settings.amount, seed: settings.seed, sections: settings.sections ?? undefined, locks: [...settings.locks, ...files], macros: settings.macros })
+  let out = applyPlan(patch, plan)
+  if (files.length) {
+    const picks = pickWaves(meta, out, { seed: settings.seed, percent: plan.percent, sections: settings.sections, locks: settings.locks, names: waveNames })
+    for (const { param, k } of picks) { pickWave(out, param, k, waveNames); plan.values[param] = k }
+    plan.touched += picks.length
+  }
+  return { plan, patch: out }
 }
 
 /** The manual edits between two patch states as a step: the values that differ, and the macros when they differ. */
@@ -185,19 +197,19 @@ export function decodeCode(text) {
 }
 
 /**
- * Replay recipe steps from a base patch (synchronous, no host).
+ * Replay recipe steps from a base patch (synchronous, no host). waveNames: see applyRoll.
  * @returns the entries after the base: [{ kind, snap: { values, macros, dirty: true }, settings? }] and the final patch.
  */
-export function replaySteps(meta, basePatch, steps) {
+export function replaySteps(meta, basePatch, steps, waveNames = null) {
   let patch = structuredClone(basePatch)
   const out = []
   for (const step of steps) {
     if (step.kind === "roll") {
-      patch = applyRoll(meta, patch, step.settings).patch
-      out.push({ kind: "roll", settings: rollSettings(meta, step.settings), snap: { values: [...patch.values], macros: structuredClone(patch.macros ?? []), dirty: true } })
+      patch = applyRoll(meta, patch, step.settings, waveNames).patch
+      out.push({ kind: "roll", settings: rollSettings(meta, step.settings), snap: { values: [...patch.values], macros: structuredClone(patch.macros ?? []), waves: structuredClone(patch.waves ?? []), dirty: true } })
     } else {
       patch = applyEdits(patch, step)
-      out.push({ kind: "edits", snap: { values: [...patch.values], macros: structuredClone(patch.macros ?? []), dirty: true } })
+      out.push({ kind: "edits", snap: { values: [...patch.values], macros: structuredClone(patch.macros ?? []), waves: structuredClone(patch.waves ?? []), dirty: true } })
     }
   }
   return { entries: out, patch }

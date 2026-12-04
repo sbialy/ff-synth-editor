@@ -798,18 +798,69 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO parameters")
     const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
     for (const n of ["A File", "B File"]) {
-      expect(await evaluate(`${row(n)}.querySelector('select')?.disabled`)).toBe(false)
+      expect(await evaluate(`${row(n)}.querySelector('select')?.disabled`)).toBe(true) // Init's oscillators are not of type Wave: the list is greyed
       expect(await evaluate(`${row(n)}.querySelector('select').options.length`)).toBe(144) // Sine and the 143 waves of public/waves
       expect(await evaluate(`${row(n)}.querySelector('select').selectedOptions[0].textContent`)).toBe("Sine") // value 0, the firmware's word
       expect(await evaluate(`[...${row(n)}.querySelectorAll('option')].filter((o) => /^\\d+$/.test(o.textContent.trim())).length`)).toBe(0) // no number anywhere
     }
     expect(await evaluate(`document.querySelectorAll('.param.unavailable').length`)).toBe(0)
-    expect(await evaluate(`document.querySelectorAll('.param input:disabled, .param select:disabled').length`)).toBe(0)
-    await evaluate(`(() => { const s = ${row("A File")}.querySelector('select'); s.value = '5'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    expect(await evaluate(`[...document.querySelectorAll('.param input:disabled, .param select:disabled')].map((e) => e.getAttribute('aria-label')).join()`)).toBe("A File,B File") // and nothing else
+    const pick = (n: string, v: string) => evaluate(`(() => { const s = ${row(n)}.querySelector('select'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await pick("A Wave", "10")
+    await until(`!${row("A File")}.querySelector('select').disabled`, "A File enabled for a Wave oscillator")
+    await pick("A File", "5")
     await until(`${row("A File")}.querySelector('select').selectedOptions[0].textContent === 'AKWF_0451'`, "the fifth wave")
     await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ACD').click()`)
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
   }, 60_000)
+  testPrivate("ALCO")("ALCO File is disabled unless the oscillator type is Wave, and a roll picks a File only for a Wave oscillator (same seed, same File)", async () => {
+    await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ALCO').click()`)
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO parameters")
+    const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
+    const sel = (n: string) => `${row(n)}.querySelector('select')`
+    const pick = (n: string, v: string) => evaluate(`(() => { const s = ${sel(n)}; s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    // the state follows the type, both ways, and a disabled list still shows the stored name
+    await pick("A Wave", "10"); await pick("A File", "5")
+    await until(`${sel("A File")}.selectedOptions[0].textContent === 'AKWF_0451' && !${sel("A File")}.disabled`, "A File on a Wave oscillator")
+    await pick("A Wave", "2")
+    await until(`${sel("A File")}.disabled`, "A File disabled on a Saw")
+    expect(await evaluate(`${sel("A File")}.selectedOptions[0].textContent`)).toBe("AKWF_0451")
+    expect(await evaluate(`${sel("B File")}.disabled`)).toBe(true)
+    await pick("A Wave", "10")
+    await until(`!${sel("A File")}.disabled`, "A File enabled again")
+    // rolls: a File changes only where the type is Wave after the roll. Seeds from test/wave-roll.test.ts (none, A only, B only, both)
+    const roll = async (seed: string) => {
+      await evaluate(`(() => { const f = document.getElementById('randseed'); f.value = '${seed}'; f.dispatchEvent(new Event('input', { bubbles: true })); document.getElementById('randamt').value = '100'; document.getElementById('randamt').dispatchEvent(new Event('input', { bubbles: true })) })()`)
+      await evaluate(`document.getElementById('status').textContent = '', document.getElementById('randgo').click(), true`)
+      await until(`document.getElementById('status').textContent.includes('seed ${seed}')`, "rolled " + seed)
+      await sleep(150)
+      return evaluate(`(() => ({ at: ${sel("A Wave")}.value, bt: ${sel("B Wave")}.value, a: ${sel("A File")}.value, b: ${sel("B File")}.value, ad: ${sel("A File")}.disabled, bd: ${sel("B File")}.disabled }))()`) as Promise<any>
+    }
+    await pick("A File", "7"); await pick("B Wave", "9"); await pick("B File", "9")
+    const before = { a: "7", b: "9" }
+    const none = await roll("2-0000-0000-0000-1X")
+    expect(none.at).not.toBe("10"); expect(none.bt).not.toBe("9")
+    expect([none.a, none.b, none.ad, none.bd]).toEqual([before.a, before.b, true, true])
+    const onlyA = await roll("2-0000-0000-0000-8F")
+    expect(onlyA.at).toBe("10"); expect(onlyA.bt).not.toBe("9"); expect(onlyA.a).not.toBe("0"); expect(onlyA.a).not.toBe(before.a); expect(onlyA.b).toBe(before.b)
+    expect([onlyA.ad, onlyA.bd]).toEqual([false, true])
+    const onlyB = await roll("2-0000-0000-0000-E3")
+    expect(onlyB.bt).toBe("9"); expect(onlyB.at).not.toBe("10"); expect(onlyB.b).not.toBe("0"); expect(onlyB.a).toBe(onlyA.a)
+    const both = await roll("2-0000-0000-0007-7D")
+    expect([both.at, both.bt, both.a, both.b]).toEqual(["10", "9", "97", "120"])
+    // the same seed again, from another state: the same Files
+    await pick("A File", "3"); await pick("B File", "4")
+    const again = await roll("2-0000-0000-0007-7D")
+    expect([again.a, again.b]).toEqual(["97", "120"])
+    // a locked File stays
+    await pick("A File", "3"); await pick("B File", "4")
+    await evaluate(`${row("A File")}.querySelector('.lock').click(), true`)
+    const locked = await roll("2-0000-0000-0007-7D")
+    expect([locked.a, locked.b]).toEqual(["3", "120"])
+    await evaluate(`${row("A File")}.querySelector('.lock').click(), true`)
+    await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ACD').click()`)
+    await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.getElementById('status').textContent.startsWith('ACD')`, "ACD")
+  }, 90_000)
   testPrivate("PHZ", "PLK")("the page says which firmware it matches, Strict (match my Tracker) hides the engines and extras the Tracker does not have", async () => {
     expect(await evaluate(`document.getElementById('fwbadge').textContent`)).toBe(`matches ${firmware.label}`)
     const click = (name: string) => evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === '${name}').click()`)
