@@ -61,6 +61,28 @@ test("writePatch lands in <card>/Patches/<ENGINE>/<name>.patch, creating the fol
   expect(Object.keys(c2.tree.Patches.acd)).toEqual(["X.patch"])
 })
 
+test("a name that differs only in letter case is the same file on a card (FAT, exFAT): never replaced unasked, an overwrite keeps the one file", async () => {
+  for (const foldCase of [true, false]) { // a real card folds the case, a case-sensitive disk does not: the same answers on both
+    const card = fakeCard("SD", { Patches: { ACD: { "Bass.patch": b(1, 2) } } }, { perm: "granted", deny: false, foldCase })
+    const f = await cardfs.patchesOf(card.handle)
+    await expect(cardfs.writePatch(f, "ACD", "bass", b(9))).rejects.toThrow("exists")
+    expect(Object.keys(card.tree.Patches.ACD)).toEqual(["Bass.patch"])
+    expect([...(card.tree.Patches.ACD["Bass.patch"] as Uint8Array)]).toEqual([1, 2]) // untouched
+    expect(await cardfs.writePatch(f, "ACD", "bass", b(9), true)).toBe("SD/Patches/ACD/Bass.patch") // the file that is there, under its own name
+    expect(Object.keys(card.tree.Patches.ACD)).toEqual(["Bass.patch"])
+    expect([...(card.tree.Patches.ACD["Bass.patch"] as Uint8Array)]).toEqual([9])
+  }
+})
+
+test("readPatch opens what listPatches lists: a file with an upper case .PATCH ending, the exact name first", async () => {
+  const card = fakeCard("CARD", { Patches: { ACD: { "LEAD.PATCH": b(4, 5), "Pad.patch": b(1), "pad.patch": b(2) } } })
+  const f = await cardfs.patchesOf(card.handle)
+  expect(await cardfs.listPatches(f, "ACD")).toEqual(["LEAD", "pad", "Pad"])
+  expect([...(await cardfs.readPatch(f, "ACD", "LEAD"))]).toEqual([4, 5])
+  expect([...(await cardfs.readPatch(f, "ACD", "Pad"))]).toEqual([1])
+  expect([...(await cardfs.readPatch(f, "ACD", "pad"))]).toEqual([2])
+})
+
 test("permitted: granted passes, otherwise it asks only when told to, a refusal stays refused", async () => {
   const card = fakeCard("CARD", {}, { perm: "prompt", deny: false })
   expect(await cardfs.permitted(card.handle)).toBe(false)

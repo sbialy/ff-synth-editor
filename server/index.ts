@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import { HostClient, HostError } from "./host"
 import { LiveSession, LIVE_COMMANDS } from "./live"
 import { build, math } from "../scripts/build"
-import { assertReleasable, firmware, firmwareInfo } from "./firmware"
+import { assertReleasable, firmware, firmwareInfo, WASM_ENGINES } from "./firmware"
 import { ENGINES, EXPERIMENTAL_ENGINES, FIRMWARE_ENGINES, HIDDEN_ENGINES } from "./engines"
 import { resolveTyped, nudgeText } from "./typed"
 import { readRatings, writeRating, RatingError } from "./ratings"
@@ -59,6 +59,13 @@ export function safeName(v: unknown): string {
   return n
 }
 
+/** The name a Save writes: safeName, and none of the characters a FAT or exFAT card refuses (the static build replaces them, public/filename.js). Loading and rating still take any name safeName accepts, so a file already on a Mac or Linux folder stays reachable. */
+export function cardSafeName(v: unknown): string {
+  const n = safeName(v)
+  if (/[*?"<>|]/.test(n)) throw new HttpError(400, 'bad patch name for a card: * ? " < > | are not allowed')
+  return n
+}
+
 /** A file of the bundled default set (public/defaults): the manifest, or a patch the manifest lists. The same URLs a static build serves. */
 async function defaultsFile(pathname: string): Promise<Response> {
   const parts = pathname.slice("/defaults/".length).split("/").map((p) => { try { return decodeURIComponent(p) } catch { return "" } })
@@ -100,7 +107,7 @@ export async function startServer(opts: ServerOptions = {}) {
     .filter(Boolean)
   // the engines this server serves: all of them in dev mode, only the release image of the firmware tag in release mode
   // (a private engine whose runtime module is not installed in this build is not served)
-  const present = (e: string) => !firmware.private.engines.includes(e) || host.privateEngines.includes(e)
+  const present = (e: string) => !WASM_ENGINES.includes(e) || host.privateEngines.includes(e)
   const served: readonly string[] = (release ? ENGINES.filter((e) => FIRMWARE_ENGINES.includes(e) && !HIDDEN_ENGINES.includes(e)) : ENGINES).filter(present)
   const engineOf = (v: unknown) => engineOfIn(v, served)
   const strictOf = (v: unknown) => release || v === true
@@ -191,6 +198,12 @@ export async function startServer(opts: ServerOptions = {}) {
         if (!dir) return json({ ratings: {}, readOnly: true })
         return json(await readRatings(join(patchRoot(dir), engine)))
       }
+      case "PUT /api/samples": { // the Tape File list of OXIDE: {blob: base64 of public/waves.js buildSampleBlob}. Only the wasm host's memory changes, nothing is written
+        if (typeof body.blob !== "string" || body.blob.length > 90_000_000) throw new HttpError(400, "blob must be the base64 sample list")
+        const w = host.wasm
+        if (!w) throw new HttpError(404, "OXIDE is not available in this build")
+        try { return json({ ok: true, files: w.setSamples(new Uint8Array(Buffer.from(body.blob, "base64"))) }) } catch (e) { throw new HttpError(400, (e as Error).message) }
+      }
       case "PUT /api/ratings": { // one patch: {engine, dir?, name, stars 0..5}, 0 clears. Only the sidecar is written, never the .patch
         const engine = engineOf(body.engine)
         const dir = typeof body.dir === "string" && body.dir ? body.dir : state.dir
@@ -274,7 +287,7 @@ export async function startServer(opts: ServerOptions = {}) {
         const dir = typeof body.dir === "string" && body.dir ? body.dir : state.dir
         if (!dir) throw new HttpError(400, "no patch folder set: choose the card folder first (stock patches are read-only)")
         refuseStock(dir)
-        const path = join(patchRoot(dir), engine, safeName(body.name) + ".patch")
+        const path = join(patchRoot(dir), engine, cardSafeName(body.name) + ".patch")
         if (!body.overwrite && (await stat(path).then(() => true, () => false))) throw new HttpError(409, "exists")
         return json(await host.request({ cmd: "save", path, patch: body.patch }))
       }
@@ -391,7 +404,7 @@ export async function startServer(opts: ServerOptions = {}) {
 
 if (import.meta.main) {
   const s = await startServer()
-  const missing = firmware.private.engines.filter((e) => !s.host.privateEngines.includes(e))
+  const missing = WASM_ENGINES.filter((e) => !s.host.privateEngines.includes(e))
   if (missing.length) console.log(`${missing.join(" and ")} not available: their runtime modules are not installed here (bun run build:wasm, then bun run modules)`)
   console.log(`FF SYNTH EDITOR at ${s.url}${s.release ? "  (release mode: Strict only, firmware engines only)" : ""}  (Ctrl-C to stop)`)
   const quit = () => {

@@ -96,6 +96,19 @@
     "tube.json": "00b5dda56f7e21f3e89d28f96b962fa869c396d9f9aa382bcd2e28049f2d5820",
     "tube.wasm": "a5370d4bab6974158c8a2ed3e2c56187de718045579e9d37e8424fcabfc0ceef"
    }
+  },
+  "oxide": {
+   "visibility": "public",
+   "repo": "sbialy/tracker-engines-os",
+   "tag": "v1.6.1",
+   "tag_commit": "f9ff4bb8262ea3dec794a70c7053f83465195e63",
+   "tag_status": "published",
+   "files": {
+    "LICENSE-PolyendTracker-CE.txt": "92ea2a7264d71826a45e0095badad93c6b22b1c72dc8cf704f43eee1484bf3bb",
+    "NOTICE.md": "2eb207471fa35ddef673363e7675f2e157e977a17d89dd58fbb82b7b17325118",
+    "oxide.json": "3bb2ab5bada15f620bfab0fb78d4b3600573245137ed21c071a9f1c0643641fd",
+    "oxide.wasm": "4dc0d3798895bb685128f7d5b0c42cf2f7483a1293c796e187eef4d99cf4f045"
+   }
   }
  }
 }

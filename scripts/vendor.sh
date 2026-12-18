@@ -314,5 +314,6 @@ The closed libraries synth/lib/*.a are not copied and not linked.
 
 Copyright (c) 2020-2026 Polyend Sp. z o.o. and Polyend Tracker Community Edition Contributors (https://github.com/polyend/tracker-ce), MIT License with Wholesale Commercial Clone Restriction, text in vendor/poly/LICENSE-tracker-ce-MIT-clone-restriction
 P
+python3 -I "$HERE/scripts/firmware-overlay.py" "$DST/FIRMWARE.json"   # engines the pinned tag does not know yet (OXIDE), see the script
 echo "vendored $(find "$DST/poly" -type f | wc -l | tr -d ' ') files from tracker-ff $VERSION ($TAG, $COMMIT) and $OS_REPO_NAME $OS_TAG"
 [ -z "$RC_COMMIT" ] || echo "vendor.sh: PRE-RELEASE pin, FIRMWARE.json says rc: no release or public build takes it" >&2

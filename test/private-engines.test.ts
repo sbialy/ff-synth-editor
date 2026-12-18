@@ -41,7 +41,7 @@ describe("without the runtime modules", () => {
 describe("with the runtime modules", () => {
   testPrivate("PHZ", "PLK", "ALCO")("the merged engine list is the firmware's: ... CHIP PHZ PLK ALCO then the OpenTracker 3.x engines", async () => {
     const e = await host.request({ cmd: "engines" })
-    expect(e.engines.map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])
+    expect(e.engines.map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "OXIDE", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])
     const raw = await host.request({ cmd: "firmware" })
     // the raw tables are engine_list.h's (in its order), ALCO has no line there: the device adds it to the run time list from its .plg (FIRMWARE.json unlisted)
     expect([...raw.engines.map((x: any) => x.name), ...firmware.unlisted.map((u) => u.name)].sort()).toEqual(e.engines.map((x: any) => x.name).sort())

@@ -9,14 +9,18 @@ import { createHistory, parseSeed, newSeed, formatSeed, sectionNames, SILENT_PEA
 import { MIXERS, emptyState, normalizeState, defaults as insertDefaults, clampParam, endName, paramValueText, namedValue, loadInsertModules, loadHost, InsertChain, parseFloatWav, FX_PARAMS, LIMITER_PARAMS, TEMPO, sendOf, fxSending, limiterOn } from "/inserts.js"
 import { sends as SEND_GAINS, levels as LEVEL_GAINS, limiter as LIMITER_STEPS } from "/fx-tables.js"
 import { K_STEPS, isTypingTarget, macroText, fmtNum, MACRO_DECIMALS, nextTextPosition, parseNumber, parsePlain, parseDb, parseMilli, stepsOf, movePosition, attachArrows, attachNativeArrows, attachValueEdit } from "/valuefield.js"
-import { isWaveParam, loadWaveSet, waveLabel, refInForce, pickWave, waveListHas, cutName } from "/waves.js"
+import { isWaveParam, loadWaveSet, waveLabel, refInForce, pickWave, waveListHas, cutName, tapeFiles, zeroWord, parseSampleWav, TAPE_PARAM, SAMPLE_PATH, buildSampleBlob } from "/waves.js"
 import { waveSlots } from "/wavepick.js"
 import { rollSettings, describeSettings, applyRoll, buildRecipe, encodeRecipe, encodeRollCode, decodeCode, replaySteps, diffEdits, shortHash, resultWarning, firmwareWarning } from "/recipe.js"
 
 // The curated wave set the page bundles (public/waves, public/waves.js): ALCO's A File and B File are lists of its wave names, never numbers (the wording of the
 // firmware's own editor). With no usable wave (the files cannot be read or fail their sha256) the two rows are not listed at all, as the firmware does. A roll
 // picks them (public/wavepick.js) only for an oscillator whose type is Wave, and a File row is disabled while its oscillator is any other type.
-const wavesState = { set: null, problem: "" }
+const wavesState = { set: null, problem: "", picked: [] }
+// OXIDE's Tape File is a wave file row too, but its list is the bundled waves plus what the user picked: the /Waves and sample folders of the card folder (Chrome, Edge),
+// or one WAV file (every browser). No file = value 0, "None": OXIDE then plays its own oscillator, as on the device. The audio side is the wasm host's PLUG_EXT_SAMPLE.
+const isTape = (p) => p?.name === TAPE_PARAM
+const namesFor = (p) => (isTape(p) ? tapeFiles(wavesState.set, wavesState.picked).map((f) => f.path) : wavesState.set.names)
 const wavesReady = loadWaveSet(async (name) => {
   const r = await fetch("waves/" + name)
   if (!r.ok) throw new Error(`waves/${name}: ${r.status}`)
@@ -29,7 +33,7 @@ const STATIC = document.documentElement.dataset.static === "1"
 // A static page of a browser with showDirectoryPicker (Chrome, Edge) can also use a patch folder: the SD card (public/cardfs.js). Others keep the download save.
 const CARD = STATIC && cardfs.supported()
 let staticP = null
-const staticApi = () => (staticP ??= import("./static-api.js"))
+const staticApi = () => (staticP ??= import("./static-api.js").catch((e) => { staticP = null; throw e })) // a failed load is tried again on the next request
 const api = async (method, path, body) => {
   const r = await (STATIC ? (await staticApi()).staticFetch : fetch)(path, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined })
   const data = r.headers.get("content-type")?.includes("json") ? await r.json() : r
@@ -41,6 +45,8 @@ const st = { release: false, strict: false, firmware: null, engine: null, meta: 
 // unsaved edits: the flag the discard confirm reads, shown next to the Save button
 let dirty = false
 Object.defineProperty(st, "dirty", { get: () => dirty, set(v) { dirty = !!v; const m = document.getElementById("dirtymark"); if (m) m.textContent = dirty ? "unsaved edits" : "" }, enumerable: true })
+// closing or reloading the tab with unsaved edits: the browser asks first (it shows its own text)
+window.addEventListener("beforeunload", (e) => { if (!dirty) return; e.preventDefault(); e.returnValue = "" })
 const els = { params: [], macros: [] }
 let ctx = null
 const cache = new Map()
@@ -220,11 +226,13 @@ function renderMacroLabels() {
 /** A wave file row: the list is Sine and the wave names (built once), plus one extra entry while the patch holds what the list has not: "Missing" for a value past it,
  *  "? name" for a stored path the set does not have (the stored name is kept, so the patch still says which wave it wants). */
 function paintWave(id, e) {
-  const names = wavesState.set.names, sel = e.input
-  if (!sel.options.length) {
+  const p = st.meta.params[id], names = namesFor(p), zero = zeroWord(p), sel = e.input
+  const key = names.length + ":" + names[0] + ":" + names[names.length - 1]
+  if (!sel.options.length || sel.dataset.key !== key) {
+    sel.replaceChildren(); sel.dataset.key = key
     const add = (value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.append(o) }
-    add("0", "Sine")
-    names.forEach((n, i) => add(String(i + 1), waveLabel(i + 1, null, names)))
+    add("0", zero)
+    names.forEach((n, i) => add(String(i + 1), waveLabel(i + 1, null, names, zero)))
   }
   sel.querySelector("option[data-extra]")?.remove()
   const value = Math.round(st.patch.values[id] ?? 0), ref = refInForce(st.patch, id)
@@ -234,17 +242,68 @@ function paintWave(id, e) {
     at = j >= 0 ? j + 1 : -1
   } else if (value > names.length) at = -1
   if (at < 0) {
-    const o = document.createElement("option"); o.value = "x"; o.dataset.extra = "1"; o.textContent = waveLabel(value, ref, names); sel.append(o); sel.value = "x"
+    const o = document.createElement("option"); o.value = "x"; o.dataset.extra = "1"; o.textContent = waveLabel(value, ref, names, zero); sel.append(o); sel.value = "x"
   } else sel.value = String(at)
   e.val.textContent = ""
+  if (isTape(p)) { e.val.append(tapeButton(id)); if (CARD && st.card && !st.card.tapeLoaded) loadCardWaves() }
   // The file only matters while the oscillator's type is Wave: any other type greys the list (it keeps showing the stored name) until the type goes back to Wave
   const w = waveSlots(st.meta).find((x) => x.file === id)
   sel.disabled = !!w && Math.round(st.patch.values[w.type] ?? w.typeDef) !== w.wave
 }
 async function setWave(id, v) {
-  const k = Number(v)
-  if (!Number.isInteger(k) || k < 0 || k > wavesState.set.names.length) return
-  st.dirty = true; pickWave(st.patch, id, k, wavesState.set.names); syncEdits(); liveSwap(); await refresh()
+  const k = Number(v), names = namesFor(st.meta.params[id])
+  if (!Number.isInteger(k) || k < 0 || k > names.length) return
+  st.dirty = true; pickWave(st.patch, id, k, names); syncEdits(); liveSwap(); await refresh()
+}
+
+// ---- OXIDE Tape File: the list the host plays from. The bundled waves are in it from the start, the card folder's /Waves and System/Synths/Samples files and a WAV picked
+// by hand are added. Each file is cut to the first 32768 frames of its first channel here, the host keeps what the device keeps (PLUG_SAMPLE_FRAMES).
+async function sendTape() {
+  const blob = STATIC ? await (await staticApi()).setSamples(wavesState.picked) : buildSampleBlob(tapeFiles(wavesState.set, wavesState.picked))
+  if (STATIC) { if (live.on && live.loaded === "static" && live.node) live.node.port.postMessage({ type: "samples", samples: blob }) }
+  else await api("PUT", "/api/samples", { blob: btoa(Array.from(blob, (b) => String.fromCharCode(b)).join("")) })
+}
+/** a file name as a card path: 5 to 47 printable characters, no leading dot, none of \\ : * ? " < > |, ends in .wav */
+const tapePath = (name) => {
+  const stem = name.replace(/\.wav$/i, "").replace(/[^A-Za-z0-9 _+#()\[\].,-]/g, "_").replace(/^\.+/, "_")
+  return stem.slice(0, SAMPLE_PATH - 1 - 4) + ".wav"
+}
+async function loadCardWaves() {
+  const card = st.card; if (!card || card.tapeLoaded) return
+  card.tapeLoaded = true
+  try {
+    const { files, waves, ce } = await cardfs.listWaveFiles(card.handle)
+    if (!files.length) { status("No WAV files in Waves or System/Synths/Samples of this folder: Tape File keeps the bundled waves. Pick the card root to use its files", "warn"); return }
+    const picked = []
+    let bad = 0
+    for (const f of files) {
+      try { const w = parseSampleWav(await cardfs.readWaveHead(f), f.path); picked.push({ path: f.path, rate: w.rate, pcm: w.pcm }) } catch { bad++ }
+    }
+    wavesState.picked = picked
+    await sendTape(); paintParams()
+    status(`Tape File: ${picked.length} WAV files from the card (${waves} in Waves, ${ce} in the sample folder)${bad ? `, ${bad} skipped (not a WAV this editor reads)` : ""}`)
+  } catch (e) { card.tapeLoaded = false; status("Tape File: the card files were not read: " + (e?.message ?? e), "warn") }
+}
+/** the Tape File row's own button: one WAV from the disk (the way in a browser without a folder picker) */
+function tapeButton(id) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "tapewav"; b.textContent = "WAV…"; b.title = "Play a WAV file of your own in Tape File (the first 0.74 s of its first channel)"
+  const input = document.createElement("input"); input.type = "file"; input.accept = ".wav,audio/wav,audio/x-wav"; input.hidden = true; input.dataset.tape = "1"
+  input.onchange = async () => {
+    const f = input.files?.[0]; input.value = ""
+    if (!f) return
+    try {
+      const w = parseSampleWav(new Uint8Array(await f.slice(0, (1 << 18) + 4096).arrayBuffer()), f.name)
+      const path = tapePath(f.name)
+      wavesState.picked = [...wavesState.picked.filter((x) => x.path !== path), { path, rate: w.rate, pcm: w.pcm }]
+      await sendTape()
+      const names = namesFor(st.meta.params[id])
+      await setWave(id, String(names.indexOf(path) + 1))
+      status(`Tape File plays ${path} (${w.pcm.length} frames at ${w.rate} Hz)`)
+    } catch (e) { status("Tape File: " + (e?.message ?? e), "err") }
+  }
+  b.onclick = () => input.click()
+  const wrap = document.createElement("span"); wrap.append(b, input)
+  return wrap
 }
 
 function paintParams() {
@@ -279,15 +338,17 @@ async function onKnob(id, knob) {
   if (knobBusy.has(id)) { knobBusy.set(id, knob); return }
   knobBusy.set(id, null)
   let k = knob
-  while (k !== null && k !== undefined) {
-    const r = await api("POST", "/api/knob", { engine: st.engine, param: id, knob: k, patch: st.patch })
-    st.patch.values[id] = r.value; st.texts[id] = r.text; st.knobs[id] = k; syncEdits()
-    const e = els.params[id]
-    if (!e.val.dataset.editing) e.val.textContent = r.text
-    scheduleDescribe()
-    const next = knobBusy.get(id); knobBusy.set(id, null); k = next
-  }
-  knobBusy.delete(id)
+  // a request that fails (the server was restarted, the host refused it) must not leave the slider marked busy: every later move would only queue behind it
+  try {
+    while (k !== null && k !== undefined) {
+      const r = await api("POST", "/api/knob", { engine: st.engine, param: id, knob: k, patch: st.patch })
+      st.patch.values[id] = r.value; st.texts[id] = r.text; st.knobs[id] = k; syncEdits()
+      const e = els.params[id]
+      if (!e.val.dataset.editing) e.val.textContent = r.text
+      scheduleDescribe()
+      const next = knobBusy.get(id); knobBusy.set(id, null); k = next
+    }
+  } finally { knobBusy.delete(id) }
 }
 async function setValue(id, value) { st.dirty = true; st.patch.values[id] = value; syncEdits(); liveSend({ cmd: "live.param", param: id, value }); await refresh() }
 
@@ -709,6 +770,7 @@ async function refreshPatchList() {
 // the static site: Choose folder opens the browser's folder picker. The card root or its Patches folder, the browser asks for write access itself.
 async function useCard(handle) {
   st.card = { handle, folder: await cardfs.patchesOf(handle) }
+  st.card.tapeLoaded = false // the Tape File reads the card's WAV files when its row is first shown
   st.dir = handle.name; st.root = st.card.folder.label; $("dir").value = st.card.folder.label
   $("source").hidden = false; paintSave()
 }
@@ -722,6 +784,7 @@ async function pickCard() {
     st.source = "folder"; $("source").value = "folder"
     await refreshPatchList()
     status(`Folder set. Save writes to ${st.card.folder.label}/<ENGINE>/<name>.patch. The Source box switches between your folder and the stock patches`)
+    if (st.meta?.params.some(isTape)) loadCardWaves() // the Tape File row is on screen already: its list gets the card's WAV files now
   } catch (e) { status("Folder not opened: " + e.message, "err") }
 }
 // a folder remembered from the last visit: listed again once the browser has the permission (asked on Choose folder or on the Source box)
@@ -1018,7 +1081,7 @@ async function startLive() {
 /** Live audio of the static site: the wasm host in the AudioWorklet (worklet-static.js), the page sends it the request lines the server page sends over the WebSocket. */
 async function startStaticLive() {
   const sapi = await staticApi()
-  const { host, engines, waves } = await sapi.liveHost()
+  const { host, engines, waves, samples } = await sapi.liveHost()
   if (!live.loaded) { await ctx.audioWorklet.addModule("/worklet-static.js"); live.loaded = "static" }
   const node = new AudioWorkletNode(ctx, "poly-live", { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { engineRate: 44117.647, target: TARGET_FRAMES } })
   node.connect(ctx.destination)
@@ -1045,7 +1108,7 @@ async function startStaticLive() {
       live.heardMs = Math.max(0, played - t0); live.sent.delete(m.cmdId)
     }
   }
-  node.port.postMessage({ type: "host-init", host, engines, waves })
+  node.port.postMessage({ type: "host-init", host, engines, waves, samples })
   Object.assign(live, { on: true, ws: link, node, stats: null, heardMs: null, gapMax: 0, lastMsg: 0 })
   startChain(node)
   $("livebtn").classList.add("on"); $("livebtn").textContent = "Live audio: on"

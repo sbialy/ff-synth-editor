@@ -11,6 +11,7 @@ import { ensureBuilt } from "./helpers"
 import { EMSDK, buildWasm } from "../scripts/build-wasm"
 import { fetchModules, fromDir, lock } from "../scripts/modules"
 import { useTempModules } from "./temp-modules"
+import { INSTALL_RMS, keyAndMeasure } from "./rms-probe"
 import { Cdp } from "./cdp"
 import { levels, limiter as steps, sends } from "../public/fx-tables.js"
 
@@ -49,24 +50,13 @@ describe.skipIf(!ready)("Master delay and reverb on the main page in headless Ch
   /** the page's limiter switch (an A/B for the session, every load starts with it on) */
   const setOn = (on: boolean) => evaluate(`(() => { const c = document.querySelector('[data-fx="limiter.on"]'); c.checked = ${on}; c.dispatchEvent(new Event('change', { bubbles: true })) })(), true`)
   const label = (sec: string, key: string) => evaluate(`document.querySelector('#fx${sec} .ip[data-key="${key}"] .val').textContent`)
-  const listen = async (ms: number) => {
-    const seen = new Set<number>(), vals: number[] = []
-    const t0 = Date.now()
-    while (Date.now() - t0 < ms) {
-      const h = await evaluate("window.__inserts.heard")
-      if (h && !seen.has(h.rms + h.peak)) { seen.add(h.rms + h.peak); vals.push(h.rms) }
-      await sleep(40)
-    }
-    return vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length)
-  }
-  /** a note: the played rms while it is held (120..620 ms) and the rms of 600 ms that start 500 ms after the key is up */
+  /** a note: the level of the whole note (sqrt of the summed squared rms of the first 800 ms after the key down, named held) and the mean rms of 600 ms that start
+   *  500 ms after the key up, both windows cut inside the page from the time of the key event (test/rms-probe.ts) */
   const note = async () => {
-    await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })), true")
-    await sleep(120)
-    const held = await listen(500)
-    await evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'a' })), true")
-    await sleep(500)
-    const tail = await listen(600)
+    const h = await evaluate(keyAndMeasure("keydown", "energy", 0, 800))
+    console.log(`  note: ${h.n} stats: ${h.series.join(" ")}`)
+    const held = h.value as number
+    const tail = (await evaluate(keyAndMeasure("keyup", "mean", 500, 1100))).value as number
     await sleep(1200)
     return { held, tail }
   }
@@ -166,10 +156,16 @@ describe.skipIf(!ready)("Master delay and reverb on the main page in headless Ch
     expect([await read("delay.send"), await read("delay.time"), await read("delay.pingpong"), await read("reverb.size")]).toEqual(["0", "500", "0", "50"])
   }, 120_000)
 
+  // The played level is measured inside the page from the key event (test/rms-probe.ts), the same note gives the same energy at any load. What a busy machine still
+  // moves is an underrun of the jitter buffer, so this test keeps three goes (retry), each with both sends at 0 and the tail of the failed go rung out.
+  let sendGo = 0
   test("live audio: a send changes what is played and the tail rings on after the key is up, back to 0 the engine is as it was", async () => {
-    await evaluate("document.getElementById('livebtn').click(), true")
+    if (!(await evaluate("document.getElementById('livebtn').classList.contains('on')"))) await evaluate("document.getElementById('livebtn').click(), true") // still on after a failed go
+    await knob("reverb.send", 0); await knob("delay.send", 0)
+    if (sendGo++ > 0) await sleep(14000)
     await until("window.__inserts.live === true", "the chain in the worklet")
     await until("window.__inserts.heard", "the first stats of the worklet")
+    await evaluate(INSTALL_RMS)
     const dry = await note()
     console.log(`played rms: dry held ${dry.held.toFixed(4)} tail ${dry.tail.toFixed(5)}`)
     expect(dry.held).toBeGreaterThan(0.01)
@@ -191,12 +187,12 @@ describe.skipIf(!ready)("Master delay and reverb on the main page in headless Ch
     await sleep(14000) // the graph stays on for its tail, then the engine goes through untouched again
     const back = await note()
     console.log(`played rms: both sends 0 again: held ${back.held.toFixed(4)} tail ${back.tail.toFixed(5)}`)
-    // the held rms depends on where the 500 ms window falls in the note (0.027 to 0.035 in runs with the same sound), a processed signal would be far off
+    // the same note, same level (0.12 in every run), a processed signal would be far off
     expect(Math.abs(back.held - dry.held) / dry.held).toBeLessThan(0.4)
     expect(back.tail).toBeLessThan(0.003)
     await evaluate("document.getElementById('livebtn').click(), true")
     await until("document.getElementById('livebtn').textContent === 'Live audio: off'", "live audio off")
-  }, 240_000)
+  }, { timeout: 240_000, retry: 2 })
 
   test("per-note render (live audio off): a send makes it go through the chain and the tail is part of the sound", async () => {
     await knob("delay.send", 0); await knob("reverb.send", 0)

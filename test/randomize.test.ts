@@ -31,8 +31,8 @@ async function roll(engine: string, patch: any, opts: any) {
 const changedIds = (a: any, b: any) => a.values.map((v: number, i: number) => (v !== b.values[i] ? i : -1)).filter((i: number) => i >= 0)
 
 test("the nineteen engines are all covered (PHZ, PLK and ALCO when their runtime modules are installed)", () => {
-  expect(ENGINES.slice().sort()).toEqual(available([...ALL_ENGINES, "PHZ", "PLK", "ALCO"]).sort())
-  if (havePrivate("PHZ", "PLK", "ALCO")) expect(ENGINES.length).toBe(19)
+  expect(ENGINES.slice().sort()).toEqual(available([...ALL_ENGINES, "PHZ", "PLK", "ALCO", "OXIDE"]).sort())
+  if (havePrivate("PHZ", "PLK", "ALCO")) expect(ENGINES.length).toBe(20)
 })
 
 test("Amount 100%: every parameter of every engine lands in its range, enums on a valid entry, steps on whole numbers", async () => {

@@ -47,3 +47,15 @@ Copy these to the card again. Every other `.plg` is the same file as in 1.2.0.
 
 The `.json` manifests next to them were re-issued for every set, the plugin code in them is unchanged where the table above does not list it.
 
+## Editor changes after the first 1.4.0 release
+
+### OXIDE
+
+OXIDE joins the engine list in the Polyend open source group next to CHIP. It is a tape style sample oscillator with wow and flutter into a diode filter. Its Tape File parameter lists None, the bundled waves and the WAV files of your SD card: Choose folder reads the card's Waves folder and the sample folder in Chrome and Edge, and the WAV button picks one file in any browser. A picked file is stored in the patch with its path, so a saved patch finds its file again. With no file the engine plays its own oscillator. The module is fetched with the other modules when the site is built.
+
+### Smaller changes
+
+- Closing or reloading the tab asks first while there are unsaved edits.
+- A failed start of the static site (a dropped connection or a 404 on a start file) is tried again on the next request and a good start is kept.
+- Save refuses a patch name with a character a FAT card cannot hold (* ? " < > |).
+- The local server starts its host again on the next request after the host exited.

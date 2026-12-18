@@ -1,7 +1,7 @@
 // Live audio: one long-lived `poly_host --stream` process whose real-time 128 sample blocks are relayed to the browsers over a
 // WebSocket, and the browsers' note / knob messages go the other way. The process only runs while a page is connected.
 import { hostBinary } from "../scripts/build"
-import { firmware } from "./firmware"
+import { WASM_ENGINES } from "./firmware"
 import type { WasmHost } from "./wasm-host"
 
 export const FRAME_MAGIC = 0x314d4350 // "PCM1"
@@ -158,7 +158,7 @@ export class LiveSession {
     } catch {}
     if (req?.cmd === "live.open") {
       const eng = req.engine ?? req.patch?.engine
-      const kind = typeof eng === "string" && firmware.private.engines.includes(eng) && this.wasm?.engines.includes(eng) ? "wasm" : "native"
+      const kind = typeof eng === "string" && WASM_ENGINES.includes(eng) && this.wasm?.engines.includes(eng) ? "wasm" : "native"
       if (kind !== this.cur.kind) {
         this.cur.close()
         this.cur = this.open(kind)

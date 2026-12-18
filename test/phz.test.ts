@@ -35,7 +35,7 @@ priv("PHZ comes after PERC and CHIP in the firmware's list, has its own group (p
   expect(names.slice(0, 7)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ"])
   expect(e.engines.filter((x: any) => x.group === "phz").map((x: any) => x.name)).toEqual(["PHZ"])
   expect(e.engines.filter((x: any) => x.group === "polyend").map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
-  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP"])
+  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP", "OXIDE"])
   const x = e.engines.find((y: any) => y.name === "PHZ")
   expect(x).toMatchObject({ display: "PHZ", group: "phz", params: 62, sections: 10 })
   expect(x.moduleId).toBeUndefined() // not an OpenTracker 3.x module
@@ -156,5 +156,5 @@ priv("PHZ and D-Type no longer share an id: D-Type is stored under 0xA2 in the e
 })
 
 priv("the release image engines of the pinned firmware (tracker-ff 1.4.0: all 19, Hand-Type, Pluck and ALCO included, ALCO from the run time list)", () => {
-  expect([...FIRMWARE_ENGINES]).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK", "ALCO"])
+  expect([...FIRMWARE_ENGINES]).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "JU6", "PHZ", "FM4", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE", "PLK", "ALCO", "OXIDE"])
 })

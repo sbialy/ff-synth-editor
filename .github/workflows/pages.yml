@@ -1,12 +1,12 @@
-# The FF Synth Editor as a static GitHub Pages site (scripts/pages.ts): the wasm host built with emscripten, the four runtime module sets of
+# The FF Synth Editor as a static GitHub Pages site (scripts/pages.ts): the wasm host built with emscripten, the five runtime module sets of
 # modules.lock.json downloaded from their GitHub releases and checked by sha256, the page files, all as plain files. No server.
 #
 # Three secrets, set in the repository settings:
 #   MODULES_TOKEN         a token that can read the releases of the repositories behind the engines and effects sets (Contents: read)
 #   MODULES_ENGINES_REPO  owner/name of the repository that holds the engines set (PHZ, PLK and ALCO, tag from modules.lock.json)
 #   MODULES_EFFECTS_REPO  owner/name of the repository that holds the effects set (Console, Tube and Glue, tag from modules.lock.json)
-# The two repository names are secrets so that the workflow log masks them. The public sets (engines-os and effects-os, tags from modules.lock.json) are read with the same
-# token. A missing set fails the build: the site never ships without PHZ, PLK, ALCO, Console, Tube and Glue.
+# The two repository names are secrets so that the workflow log masks them. The public sets (engines-os, effects-os and oxide, tags from modules.lock.json) are read with the same
+# token. A missing set fails the build: the site never ships without PHZ, PLK, ALCO, Console, Tube, Glue and OXIDE.
 name: pages
 
 on:
@@ -34,7 +34,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.3.14 # pinned like emsdk, bump it on purpose
 
       - name: Cache emsdk
         id: emsdk-cache

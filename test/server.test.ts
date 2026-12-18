@@ -31,7 +31,7 @@ test("serves the page and the script", async () => {
 test("lists engines and metadata", async () => {
   const e = await (await fetch(srv.url + "/api/engines")).json()
   // tracker-ff 1.4.0: all 19 engines of the release image, Hand-Type, Pluck and ALCO included
-  expect(e.engines.map((x: any) => x.name)).toEqual(available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"]))
+  expect(e.engines.map((x: any) => x.name)).toEqual(available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "OXIDE", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"]))
   const m = await (await fetch(srv.url + "/api/meta/VAP")).json()
   expect(m.params.length).toBe(60)
   expect((await fetch(srv.url + "/api/meta/NOPE")).status).toBe(400)
@@ -57,6 +57,12 @@ test("save, list and load a patch in <folder>/<ENGINE>/", async () => {
 test("refuses path tricks, foreign hosts and cross-origin posts", async () => {
   const m = await (await fetch(srv.url + "/api/meta/ACD")).json()
   for (const name of ["../evil", "a/b", ".hidden", ""]) expect((await post("/api/save", { dir, name, patch: m.init })).status).toBe(400)
+  // a FAT or exFAT card refuses these in a file name: Save says so instead of writing a file the card cannot take
+  for (const name of ["a*b", "what?", 'say "hi"', "a<b", "a>b", "a|b"]) {
+    const r = await post("/api/save", { dir, name, patch: m.init })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error).toMatch(/not allowed/)
+  }
   expect((await post("/api/save", { dir, name: "x", patch: m.init }, { origin: "http://evil.example" })).status).toBe(403)
   const bad = await fetch(srv.url + "/api/engines", { headers: { host: "evil.example" } })
   expect(bad.status).toBe(403)
@@ -95,7 +101,7 @@ test("/api/engines: every engine is on the Tracker (tracker-ff 1.4.0), Pluck and
   expect(e.freeFlash).toBeUndefined()
   for (const x of e.engines) expect(x.budget).toBeUndefined()
   expect(e.engines.filter((x: any) => x.onTracker).map((x: any) => x.name)).toEqual(
-    available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])) // the release image: all 19
+    available(["ACD", "FAT", "VAP", "WTFM", "PERC", "CHIP", "PHZ", "PLK", "ALCO", "OXIDE", "FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"])) // the release image: all 19
   expect(e.engines.find((x: any) => x.name === "HANDTYPE")).toMatchObject({ display: "Hand-Type", group: "ot3", onTracker: true })
   if (havePrivate("PLK")) expect(e.engines.find((x: any) => x.name === "PLK")).toMatchObject({ display: "Pluck", group: "plk", onTracker: true, experimental: false, stored: 18, engineId: 0x8a, params: 11 })
   if (havePrivate("ALCO")) expect(e.engines.find((x: any) => x.name === "ALCO")).toMatchObject({ group: "alco", onTracker: true, experimental: false, closed: true, stored: 22, engineId: 0x8e, params: 74, maxVoices: 4 })
@@ -104,7 +110,7 @@ test("/api/engines: every engine is on the Tracker (tracker-ff 1.4.0), Pluck and
   expect(e.engines.filter((x: any) => x.group === "phz").map((x: any) => x.name)).toEqual(PHZ_ONLY)
   expect(e.engines.filter((x: any) => x.group === "alco").map((x: any) => x.name)).toEqual(ALCO_ONLY)
   expect(e.engines.filter((x: any) => x.group === "polyend").map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
-  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP"])
+  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP", "OXIDE"])
   expect(e.firmware).toMatchObject({ tag: firmware.tag, version: "1.4.0", matches: `matches ${firmware.label}`, notInRelease: [] })
   expect(e.firmware.experimental).toBeUndefined()
   expect(e.firmware.engines).toContain("PLK") // a release engine of the tag

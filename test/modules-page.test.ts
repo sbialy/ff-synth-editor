@@ -107,13 +107,13 @@ describe.skipIf(!ready)("runtime module page in headless Chrome", () => {
 
   test("the page verifies all four sets, plays PHZ, PLK and JU6 from their runtime modules in the worklet and runs Dirt, Console and Tube in insert 1 and 2", async () => {
     await until("document.getElementById('status').textContent.includes('module set verified')", "the module set")
-    expect(await evaluate("document.querySelectorAll('#mods tr').length")).toBe(19)
+    expect(await evaluate("document.querySelectorAll('#mods tr').length")).toBe(22)
     const rows: string = await evaluate("document.getElementById('mods').textContent")
     expect(rows).toContain("engines (private)")
     expect(rows).toContain("effects (private)")
     expect(rows).toContain("engines-os (public)")
     expect(rows).toContain("effects-os (public)")
-    expect(await evaluate("document.querySelectorAll('#notices a').length")).toBe(4)
+    expect(await evaluate("document.querySelectorAll('#notices a').length")).toBe(5)
     await evaluate("document.getElementById('start').click(), true")
     await until("window.__modules.ready", "the worklet host")
     const engines: string[] = await evaluate("window.__modules.engines")

@@ -19,7 +19,7 @@ Clone Restriction on 2026-11-03 (commit 9cc7aae). tracker-ff carries the new tex
 - tag: tracker-ff-v1.4.0 (tag object 3ecee342cf9cf61ff97cf02544981c2c546a7308)
 - commit: 37bb158492f95a54dd710476d17677fc57559657 (2026-11-18)
 - built into the firmware: ACD FAT VAP WTFM PERC
-- plugin engines: CHIP JU6 FM4 DTYPE CSTYPE ATYPE TTYPE 8TYPE HANDTYPE BTYPE ARCTYPE PHZ PLK ALCO
+- plugin engines: CHIP JU6 FM4 DTYPE CSTYPE ATYPE TTYPE 8TYPE HANDTYPE BTYPE ARCTYPE PHZ PLK ALCO, and OXIDE added by scripts/firmware-overlay.py (a run time module of tracker-engines-os v1.6.1, nothing of it is vendored)
 - plugin engines that engine_list.h does not list (added at run time with the numbers of engines/engines.json): ALCO
 - release image: ACD FAT VAP WTFM PERC CHIP JU6 PHZ FM4 DTYPE CSTYPE ATYPE TTYPE 8TYPE HANDTYPE BTYPE ARCTYPE PLK ALCO
 - module engines: JU6 FM4 BTYPE DTYPE CSTYPE ATYPE TTYPE 8TYPE HANDTYPE ARCTYPE CHIP from sbialy/tracker-engines-os v1.4.0 (commit b6060d47db8b0b7e2ec52e457b0872ec70dd9440)

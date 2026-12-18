@@ -5,7 +5,7 @@
 // Bytes, not compiled WebAssembly.Module objects: Chrome 146 refuses a Module posted to an AudioWorklet (messageerror, silence), the bytes work in every browser.
 // A plain AudioWorklet: no SharedArrayBuffer, no COOP/COEP headers, which GitHub Pages cannot send.
 //
-// main -> worklet: {type:"host-init", host: the poly.wasm bytes, engines:[{module: the module's .wasm bytes, man}], waves: the wave blob of public/waves.js buildWaveBlob or null}   {type:"line", line}  (one live.* request, the WebSocket text of the server page)
+// main -> worklet: {type:"host-init", host: the poly.wasm bytes, engines:[{module: the module's .wasm bytes, man}], waves: the wave blob of public/waves.js buildWaveBlob or null, samples: the Tape File blob (buildSampleBlob) or null}   {type:"samples", samples}   {type:"line", line}  (one live.* request, the WebSocket text of the server page)
 //                  {type:"chain-init", ...} {type:"chain-state", ...} as worklet-inserts.js
 // worklet -> main: {type:"host-ready", engines} | {type:"host-error", error} | {type:"answer", answer} (only for an answer with ok:false)
 //                  {type:"voices", voices, held} when either changes, and everything live-core.js and worklet-inserts.js send
@@ -13,7 +13,7 @@ import factory from "/wasm/runtime/poly.mjs"
 import { PolyLiveBase } from "/live-core.js"
 import { InsertChain } from "/inserts.js"
 import { attachSynthIfSlot, loadModule } from "/ffmod.js"
-import { attachWaves } from "/waves.js"
+import { attachSamples, attachWaves } from "/waves.js"
 
 class PolyLiveStatic extends PolyLiveBase {
   constructor(options) {
@@ -30,10 +30,13 @@ class PolyLiveStatic extends PolyLiveBase {
     if (m.type === "host-init") {
       WebAssembly.compile(m.host).then((host) => factory({ instantiateWasm: (imports, done) => { done(new WebAssembly.Instance(host, imports), host); return {} } })).then((M) => {
         if (m.waves) attachWaves(M, m.waves) // the curated wave set behind PLUG_EXT_FILES, before the engines ask for it
+        if (m.samples) attachSamples(M, m.samples) // OXIDE's Tape File list (PLUG_EXT_SAMPLE)
         for (const e of m.engines) attachSynthIfSlot(M, loadModule(M, e.module, e.man))
         this.M = M
         this.port.postMessage({ type: "host-ready", engines: this.req({ cmd: "engines" }).engines.map((x) => x.name) })
       }).catch((e) => this.port.postMessage({ type: "host-error", error: String(e.message ?? e) }))
+    } else if (m.type === "samples") {
+      if (this.M && m.samples) attachSamples(this.M, m.samples) // the user picked a card or a WAV while the host runs
     } else if (m.type === "line") {
       if (!this.M) return
       const a = this.req(m.line)

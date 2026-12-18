@@ -32,6 +32,8 @@ class Cdp {
     ws.onmessage = (e) => {
       const m = JSON.parse(String(e.data))
       if (m.id && this.waiting.has(m.id)) { this.waiting.get(m.id)!(m); this.waiting.delete(m.id) }
+      // the "Leave site?" question of the page (beforeunload, while it shows unsaved edits) is answered Leave: a test that loads a fresh page does not wait for a click
+      if (m.method === "Page.javascriptDialogOpening") void this.send("Page.handleJavaScriptDialog", { accept: true }, m.sessionId).catch(() => {})
     }
   }
   static async open(url: string) {
@@ -604,6 +606,46 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`if (window.__realFetch) { window.fetch = window.__realFetch; delete window.__realFetch }`)
     }
   })
+  test("a slider whose request failed once (the server was away for a moment) answers the next move, it does not stay busy for good", async () => {
+    const acd = async () => {
+      await evaluate(`document.getElementById('status').textContent = '', document.querySelector('#engines button[data-engine="ACD"]').click()`)
+      await until(`document.getElementById('status').textContent.includes('32 parameters')`, "the ACD init patch")
+    }
+    const row = `[...document.querySelectorAll('.param')].find((p) => p.querySelector('.pname').textContent === 'Cutoff')`
+    const move = (v: number) => evaluate(`(() => { const r = ${row}.querySelector('input'); r.value = ${v}; r.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+    const text = () => evaluate(`${row}.querySelector('.val').textContent`) as Promise<string>
+    await acd()
+    const init = await text()
+    await move(0.1)
+    await until(`${row}.querySelector('.val').textContent !== ${JSON.stringify(init)}`, "the readout of the first move")
+    const first = await text()
+    // the next /api/knob request fails as a dropped connection does
+    await evaluate(`(() => { window.__realFetch = window.fetch; window.__knobFailed = 0
+      window.fetch = (u, o) => String(u).includes('/api/knob') ? (window.__knobFailed++, Promise.reject(new TypeError('Failed to fetch'))) : window.__realFetch(u, o) })()`)
+    try {
+      await move(0.5)
+      await until(`window.__knobFailed === 1`, "the failed knob request")
+      await sleep(100)
+      expect(await text()).toBe(first) // nothing came back
+    } finally {
+      await evaluate(`if (window.__realFetch) { window.fetch = window.__realFetch; delete window.__realFetch }`)
+    }
+    await move(0.9)
+    await until(`${row}.querySelector('.val').textContent !== ${JSON.stringify(first)}`, "the slider to answer again after a failed request")
+    expect(await text()).not.toBe(init)
+    await acd() // the init patch again: no unsaved edit is left for the tests below
+  }, 30_000)
+  test("closing or reloading the tab asks first while there are unsaved edits, and not when there are none", async () => {
+    const fire = () => evaluate(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented })()`)
+    await evaluate(`document.getElementById('init').click()`)
+    await until(`document.getElementById('dirtymark').textContent === ''`, "no unsaved edits after Init")
+    expect(await fire()).toBe(false)
+    await evaluate(`(() => { const r = document.querySelector('.param input'); r.value = r.max; r.dispatchEvent(new Event('input', { bubbles: true })) })()`)
+    await until(`document.getElementById('dirtymark').textContent === 'unsaved edits'`, "the unsaved edits mark")
+    expect(await fire()).toBe(true)
+    await evaluate(`document.getElementById('init').click()`) // the init patch again: no unsaved edit is left for the tests below
+    await until(`document.getElementById('dirtymark').textContent === ''`, "the mark gone")
+  }, 30_000)
   const status = () => evaluate("document.getElementById('status').textContent") as Promise<string>
   // a synthetic drag of files over the window and a drop (what the browser does with files dragged from the desktop)
   const dropFiles = (files: { name: string; bytes: Uint8Array }[], over = true) => evaluate(`(() => {
@@ -697,7 +739,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(await ev(`document.getElementById('strict')`)).toBeNull()
       expect(await ev(`document.title`)).toBe("FF SYNTH EDITOR")
       const names = await ev(`[...document.querySelectorAll('#engines button')].map((b) => b.dataset.engine).join()`)
-      expect(names).toBe("ACD,FAT,VAP,WTFM,PERC,CHIP,FM4,JU6,DTYPE,CSTYPE,ATYPE,TTYPE,8TYPE,HANDTYPE,BTYPE,ARCTYPE,PHZ,PLK,ALCO")
+      expect(names).toBe("ACD,FAT,VAP,WTFM,PERC,CHIP,OXIDE,FM4,JU6,DTYPE,CSTYPE,ATYPE,TTYPE,8TYPE,HANDTYPE,BTYPE,ARCTYPE,PHZ,PLK,ALCO")
       // release mode: the same four groups, the FF-engines together in the last one
       expect(await ev(`[...document.querySelectorAll('#engines .egroup')].map((g) => g.querySelector('.ghead').textContent).join('|')`)).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
       expect(await ev(`[...document.querySelectorAll('#engines .egroup[data-group=ff] button')].map((b) => b.dataset.engine).join()`)).toBe("PHZ,PLK,ALCO")
@@ -733,10 +775,10 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     // the dev page of this file still has the box and every engine
     expect(await evaluate(`!!document.getElementById('strict') && !!document.querySelector('#engines button[data-engine="PLK"]')`)).toBe(true)
   }, 60_000)
-  testPrivate("PHZ", "PLK")("the engine list has four groups: OpenTracker 2.x, Polyend open source (CHIP), OpenTracker 3.x with Hand-Type, FF-engines (PHZ and Pluck, every engine of firmware.private.engines, in a row of their own)", async () => {
+  testPrivate("PHZ", "PLK")("the engine list has four groups: OpenTracker 2.x, Polyend open source (CHIP and OXIDE), OpenTracker 3.x with Hand-Type, FF-engines (PHZ and Pluck, every engine of firmware.private.engines, in a row of their own)", async () => {
     expect(await evaluate(`[...document.querySelectorAll('.egroup .ghead')].map((h) => h.textContent).join('|')`)).toBe("OpenTracker 2.x|Polyend open source|OpenTracker 3.x|FF-engines")
     expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=polyend] button')].map((b) => b.dataset.engine).join(' ')`)).toBe("ACD FAT VAP WTFM PERC")
-    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=polyend-oss] button')].map((b) => b.dataset.engine).join(' ')`)).toBe("CHIP")
+    expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=polyend-oss] button')].map((b) => b.dataset.engine).join(' ')`)).toBe("CHIP OXIDE")
     expect(await evaluate(`document.querySelector('.egroup[data-group=phz]')`)).toBe(null)
     expect(await evaluate(`[...document.querySelectorAll('.egroup[data-group=ot3] button')].map((b) => b.firstChild.textContent).join(' ')`)).toBe(
       "FM4 JU6 D-Type CS-Type A-Type T-Type 8-Type Hand-Type B-Type Arc-Type")
@@ -797,6 +839,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ALCO').click()`)
     await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length === 74`, "ALCO parameters")
     const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
+    await until(`${row("B File")}.querySelector('select').options.length > 0`, "the File rows painted") // the rows are built before the first describe answer paints them (list and greyed state), slow on a busy machine
     for (const n of ["A File", "B File"]) {
       expect(await evaluate(`${row(n)}.querySelector('select')?.disabled`)).toBe(true) // Init's oscillators are not of type Wave: the list is greyed
       expect(await evaluate(`${row(n)}.querySelector('select').options.length`)).toBe(144) // Sine and the 143 waves of public/waves
@@ -819,6 +862,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     const row = (n: string) => `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === '${n}')`
     const sel = (n: string) => `${row(n)}.querySelector('select')`
     const pick = (n: string, v: string) => evaluate(`(() => { const s = ${sel(n)}; s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`${sel("B File")}.options.length > 0`, "the File rows painted")
     // the state follows the type, both ways, and a disabled list still shows the stored name
     await pick("A Wave", "10"); await pick("A File", "5")
     await until(`${sel("A File")}.selectedOptions[0].textContent === 'AKWF_0451' && !${sel("A File")}.disabled`, "A File on a Wave oscillator")
@@ -1208,7 +1252,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
         meta.macros.slice(0, 6).forEach((mac: any, m: number) => { if (mac.bipolar) { bipolarSeen++; expect(r.macros[m]).toBe("49.6 %") } })
         // the parameter readouts are the host's own text: describe gives them (and the macro "->" part) for the same macro values
         const d = await (await fetch(srv.url + "/api/describe", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ engine: name, patch: meta.init, macroValues: neutral }) })).json()
-        const expected = meta.params.map((p: any, i: number) => (p.names || isWaveParam(p) ? "" : d.finalTexts[i] !== d.texts[i] ? `${d.texts[i]} \u2192 ${d.finalTexts[i]}` : d.texts[i]))
+        const expected = meta.params.map((p: any, i: number) => (p.names || isWaveParam(p) ? (p.name === "Tape File" ? "WAV\u2026" : "") : d.finalTexts[i] !== d.texts[i] ? `${d.texts[i]} \u2192 ${d.finalTexts[i]}` : d.texts[i]))
         const shown = r.vals.map((t: string | null, i: number) => (t === null ? null : i)).filter((i: number | null) => i !== null) as number[]
         expect(shown.length).toBeGreaterThan(5)
         expect(shown.map((i) => r.vals[i])).toEqual(shown.map((i) => expected[i]))
@@ -1557,7 +1601,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await setSeed(seed); await click("randgo")
       await until(`document.getElementById('randundo').title !== ${JSON.stringify(before)}`, "the roll")
       await until(`document.getElementById('randlast').textContent === 'seed ${sc(seed)}'`, "the seed shown")
-      await sleep(150)
+      await settle()
     }
     const reset = async () => {
       await evaluate(`localStorage.removeItem('poly-editor.locks'); localStorage.removeItem('poly-editor.rand')`)
@@ -1569,6 +1613,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       await evaluate(`document.getElementById('engines').querySelector('[data-engine=ACD]').click()`)
       await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ACD' && document.querySelectorAll('.param').length === 32`, "ACD again")
       await evaluate(`document.getElementById('randseed').value = ''; document.activeElement.blur()`)
+      await evaluate(IDLE) // from here every request of the page is counted, settle() waits for them
     }
 
     test("the panel: Randomize, Amount, Seed, one toggle per engine section, a padlock on every parameter", async () => {
@@ -1723,7 +1768,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       expect(rolled).not.toEqual(start)
       await key("z", 2) // Ctrl+Z
       await until(`document.getElementById('randundo').disabled`, "Ctrl+Z undid it")
-      await sleep(100)
+      await settle()
       expect(await rows()).toEqual(start)
       await key("z", 2 | 8) // Ctrl+Shift+Z
       await until(`!document.getElementById('randundo').disabled`, "Ctrl+Shift+Z redid it")
@@ -1732,7 +1777,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
       // typing in the seed field: r is a letter there
       await evaluate(`document.getElementById('randseed').focus()`)
       await key("r")
-      await sleep(300)
+      await settle()
       expect(await evaluate(`document.getElementById('randseed').value`)).toBe("r")
       expect(await evaluate(`document.getElementById('randundo').disabled`)).toBe(true)
       expect(await rows()).toEqual(start)
@@ -1746,11 +1791,11 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     test("Undo and Redo keep at least 20 steps", async () => {
       await reset()
       const start = await rows()
-      for (let i = 1; i <= 22; i++) { await setSeed(String(100 + i)); await click("randgo"); await until(`document.getElementById('randlast').textContent === 'seed ${sc(100 + i)}'`, "roll " + i); await sleep(40) }
+      for (let i = 1; i <= 22; i++) { await setSeed(String(100 + i)); await click("randgo"); await until(`document.getElementById('randlast').textContent === 'seed ${sc(100 + i)}'`, "roll " + i); await until(`document.getElementById('status').textContent.includes('seed ${sc(100 + i)}')`, "roll " + i + " done") } // the status is set when the roll is over, a click before that is ignored (the page is busy)
       await until(`document.getElementById('randundo').title.includes('22 step')`, "22 steps kept")
       for (let i = 0; i < 22; i++) await click("randundo")
       await until(`document.getElementById('randundo').disabled`, "all undone")
-      await sleep(150)
+      await settle()
       expect(await rows()).toEqual(start) // 22 rolls back to the patch before the first
     }, 120_000)
 
@@ -1784,7 +1829,24 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     const setMacros = (on: boolean) => evaluate(`(() => { const c = document.getElementById('randmacros'); c.checked = ${on}; c.dispatchEvent(new Event('change')) })()`)
     const onlySection = (name: string) => evaluate(`[...document.querySelectorAll('#randsecs input')].forEach((c) => { c.checked = c.dataset.section === ${JSON.stringify(name)}; c.dispatchEvent(new Event('change')) })`)
     const allSections = () => evaluate(`[...document.querySelectorAll('#randsecs input')].forEach((c) => { c.checked = true; c.dispatchEvent(new Event('change')) })`)
-    const settle = async () => { await sleep(250) }
+    // Idle in the page, not a fixed sleep: no request and no answer being read and no short timer (the 40 ms describe that follows a knob move) pending, twice in a row.
+    // The wrappers go in once per document, a reload drops them and the next settle puts them back.
+    const IDLE = `(() => { if (window.__idle) return true; const o = { fetch: window.fetch.bind(window), st: window.setTimeout.bind(window), ct: window.clearTimeout.bind(window) }
+      const idle = window.__idle = { n: 0, timers: new Set() }
+      window.fetch = (...a) => { idle.n++; return o.fetch(...a).finally(() => idle.n--) }
+      for (const m of ['json', 'text', 'arrayBuffer', 'blob']) { const f = Response.prototype[m]; Response.prototype[m] = function () { idle.n++; return f.call(this).finally(() => idle.n--) } }
+      window.setTimeout = (f, ms, ...r) => { if (typeof f !== 'function' || !(ms <= 100)) return o.st(f, ms, ...r); const id = o.st(() => { idle.timers.delete(id); f(...r) }, ms); idle.timers.add(id); return id }
+      window.clearTimeout = (id) => { idle.timers.delete(id); return o.ct(id) }
+      return true })()`
+    const settle = async () => {
+      await evaluate(IDLE)
+      let quiet = 0
+      for (let i = 0; i < 400 && quiet < 2; i++) {
+        quiet = (await evaluate(`window.__idle.n === 0 && window.__idle.timers.size === 0`).catch(() => false)) ? quiet + 1 : 0
+        if (quiet < 2) await sleep(25)
+      }
+      expect(quiet).toBe(2) // the page never went idle
+    }
 
     test("undo and redo put the seed field, the last seed, Amount, sections, locks and Macros back to what the step used", async () => {
       await reset()
@@ -2014,14 +2076,14 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     test("manual knob edits are an edits step in the panel and survive undo and redo", async () => {
       await reset()
       await roll("401"); const rolled = await rows()
-      await nudge(); await sleep(250)
+      await nudge(); await settle()
       const edited = await rows()
       expect(edited).not.toEqual(rolled)
       let h = await hist()
       expect(h.length).toBe(3)
       expect(h[2].text).toContain("edits (")
       expect(h[2].cur).toBe(true)
-      await nudge(); await sleep(150)
+      await nudge(); await settle()
       expect((await hist()).length).toBe(3) // more moves in a row are the same step
       await click("randundo"); await settle()
       expect(await rows()).toEqual(rolled) // the roll as it was, without the hand edit
@@ -2036,7 +2098,7 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     test("Copy recipe, a fresh page, Paste recipe: the same patch, manual edit included, and the panel is rebuilt", async () => {
       await reset()
       await setAmount(100); await roll("501")
-      await nudge(); await sleep(250)
+      await nudge(); await settle()
       await setAmount(60); await roll("502")
       const want = await evaluate(`({ rows: [...document.querySelectorAll('.param')].map((r) => r.querySelector('input:not(.lock), select').value), vals: [...document.querySelectorAll('.param .val')].map((v) => v.textContent) })`)
       const panel = (await hist()).map((e) => e.text)
@@ -2152,8 +2214,12 @@ describe.skipIf(!haveChrome)("page in headless Chrome", () => {
     await cdp.send("Network.enable", {}, session)
     await cdp.send("Network.setBlockedURLs", { urls: ["*waves/MANIFEST.txt*"] }, session)
     try {
+      await evaluate(`document.getElementById('init').click()`) // no unsaved edit: the reload is not held by the "Leave site?" question, so the wait below sees the new page
+      await until(`document.getElementById('dirtymark').textContent === ''`, "no unsaved edits")
+      await evaluate(`window.__beforeReload = true`)
       await cdp.send("Page.reload", {}, session)
-      await until(`document.querySelectorAll('#patches option').length === 3`, "the page after the reload")
+      // the reload commits after the page's beforeunload handler ran: wait for the new document, the old one still holds the same lists
+      await until(`!window.__beforeReload && document.querySelectorAll('#patches option').length === 3 && [...document.querySelectorAll('#engines button')].some((b) => b.dataset.engine === 'ALCO')`, "the page after the reload, with the ALCO button")
       await evaluate(`[...document.querySelectorAll('#engines button')].find((b) => b.dataset.engine === 'ALCO').click()`)
       await until(`document.querySelector('#engines button.on')?.dataset.engine === 'ALCO' && document.getElementById('engname').textContent === 'ALCO' && document.querySelectorAll('.param').length > 60`, "ALCO parameters")
       expect(await evaluate(`document.querySelectorAll('.param').length`)).toBe(72) // 74 minus the two wave rows

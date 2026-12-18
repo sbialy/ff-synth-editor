@@ -391,6 +391,97 @@ describe.skipIf(!existsSync(CHROME) || !PYTHON)("static site (no server)", () =>
     } finally { await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier }, session) }
   }, 40_000)
 
+  // ---- OXIDE: needs the oxide module in the module set of the build (tracker-engines-os with a browser twin of OXIDE, v1.6.1), skipped without it
+  const haveOxide = !!modulesDir && existsSync(join(modulesDir, "oxide/oxide.wasm"))
+  const tapeRow = `[...document.querySelectorAll('.param')].find((r) => r.querySelector('.pname').textContent === 'Tape File')`
+  test.skipIf(!haveOxide)("OXIDE is in the engine list, Tape File shows None and the bundled waves, and no file plays the engine's own oscillator", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="OXIDE"]').click(), true`)
+    await until(`document.querySelector('#engines button[data-engine="OXIDE"]').classList.contains('on') && document.getElementById('engname').textContent === 'OXIDE' && ${tapeRow}?.querySelector('select')?.options.length > 0`, "OXIDE and its Tape File row")
+    expect(await evaluate(`${tapeRow}.querySelector('select').options.length`)).toBe(144) // None and the 143 bundled waves, never a number
+    expect(await evaluate(`${tapeRow}.querySelector('select').selectedOptions[0].textContent`)).toBe("None")
+    expect(await evaluate(`${tapeRow}.querySelector('select').disabled`)).toBe(false) // no oscillator type gates the Tape File
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD'`, "ACD selected")
+  }, 60_000)
+
+  test.skipIf(!haveOxide)("Tape File reads the Waves and the sample folder of a picked card, a pick plays the file and is saved with its path, and the saved patch loads again", async () => {
+    // a one second tone as a 16 bit mono WAV, and a second file in the CE sample folder
+    const wav = `(f) => { const n = 22050, b = new Uint8Array(44 + 2 * n), v = new DataView(b.buffer); b.set([..."RIFF"].map((c) => c.charCodeAt(0)), 0); v.setUint32(4, 36 + 2 * n, true); b.set([..."WAVEfmt "].map((c) => c.charCodeAt(0)), 8); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 22050, true); v.setUint32(28, 44100, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); b.set([..."data"].map((c) => c.charCodeAt(0)), 36); v.setUint32(40, 2 * n, true); for (let i = 0; i < n; i++) v.setInt16(44 + 2 * i, Math.round(Math.sin(i * f) * 20000), true); return b }`
+    // the test before reloaded the page without a folder picker: load it again with the browser's own
+    await cdp.send("Page.navigate", { url: base }, session)
+    await until(`document.querySelectorAll('#engines button').length > 0 && typeof window.showDirectoryPicker === 'function'`, "the page again")
+    await evaluate(`document.querySelector('#engines button[data-engine="OXIDE"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'OXIDE'`, "OXIDE selected")
+    await evaluate(`${fakeCardJs}
+      window.__card = fakeCard("SDCARD", { Patches: { OXIDE: {} }, Waves: { "zz_kick_C2.wav": (${wav})(0.05) }, System: { Synths: { Samples: { OXIDE: { "zz_pad.wav": (${wav})(0.2) } } } } })
+      window.showDirectoryPicker = async () => window.__card.handle
+      window.__confirm = []; window.confirm = (m) => { window.__confirm.push(m); return true }
+      document.getElementById('setdir').click(); true`)
+    await until(`document.getElementById('status').textContent.startsWith('Tape File: 2 WAV files')`, "the card's WAV files in the list", 40000)
+    const names = await evaluate(`[...${tapeRow}.querySelector('select').options].map((o) => o.textContent)`) as string[]
+    expect(names.length).toBe(146) // None, the 143 bundled waves and the two of the card
+    expect(names).toContain("zz_kick_C2")
+    expect(names).toContain("zz_pad")
+    const rms = (v: number) => evaluate(`(async () => {
+      const api = await import("./static-api.js")
+      const meta = await (await api.staticFetch("/api/meta/OXIDE")).json()
+      const t = meta.params.findIndex((p) => p.name === 'Tape File'), values = meta.init.values.slice(); values[t] = ${v}
+      const r = await api.staticFetch("/api/render", { method: "POST", body: JSON.stringify({ engine: "OXIDE", patch: { ...meta.init, values }, note: 48, seconds: 0.4, hold: 0.3 }) })
+      return Number(r.headers.get("x-render-rms"))
+    })()`) as Promise<number>
+    expect(await rms(0)).toBeGreaterThan(0.001) // no file: the fallback oscillator sounds
+    const at = names.indexOf("zz_kick_C2")
+    await evaluate(`(() => { const s = ${tapeRow}.querySelector('select'); s.value = '${at}'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`${tapeRow}.querySelector('select').selectedOptions[0].textContent === 'zz_kick_C2'`, "the card file picked")
+    expect(await rms(at)).toBeGreaterThan(0.001)
+    await evaluate(`document.getElementById('name').value = 'Tape Pick', document.getElementById('save').click(), true`)
+    await until(`document.getElementById('status').textContent.startsWith('Saved ')`, "the save")
+    const bytes = await evaluate(`Array.from(window.__card.tree.Patches.OXIDE["Tape Pick.patch"])`) as number[]
+    expect(new TextDecoder().decode(new Uint8Array(bytes))).toContain("zz_kick_C2.wav") // the path is stored next to the index (field 101)
+    await evaluate(`document.getElementById('init').click(), true`)
+    await evaluate(`(() => { const s = document.getElementById('patches'); s.value = 'Tape Pick'; s.dispatchEvent(new Event('change', { bubbles: true })) })()`)
+    await until(`document.getElementById('status').textContent.startsWith('Loaded Tape Pick') && ${tapeRow}.querySelector('select').selectedOptions[0].textContent === 'zz_kick_C2'`, "the saved patch loaded with its file")
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD'`, "ACD selected")
+  }, 120_000)
+
+  test.skipIf(!haveOxide)("a WAV picked by hand (a browser without a folder picker) joins the list, is selected and plays", async () => {
+    await evaluate(`document.querySelector('#engines button[data-engine="OXIDE"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'OXIDE' && ${tapeRow}?.querySelector('input[data-tape]')`, "OXIDE and the WAV button")
+    const tmpWav = join(dir, "hand_pick.wav")
+    const n = 8000, b = new Uint8Array(44 + 2 * n), v = new DataView(b.buffer)
+    b.set([..."RIFF"].map((c) => c.charCodeAt(0)), 0); v.setUint32(4, 36 + 2 * n, true); b.set([..."WAVEfmt "].map((c) => c.charCodeAt(0)), 8); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true)
+    v.setUint32(24, 44100, true); v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); b.set([..."data"].map((c) => c.charCodeAt(0)), 36); v.setUint32(40, 2 * n, true)
+    for (let i = 0; i < n; i++) v.setInt16(44 + 2 * i, Math.round(Math.sin(i * 0.1) * 20000), true)
+    await Bun.write(tmpWav, b)
+    const { result } = await cdp.send("Runtime.evaluate", { expression: `${tapeRow}.querySelector('input[data-tape]')` }, session)
+    await cdp.send("DOM.setFileInputFiles", { files: [tmpWav], objectId: result.objectId }, session)
+    await until(`${tapeRow}.querySelector('select').selectedOptions[0].textContent === 'hand_pick'`, "the picked WAV selected")
+    expect(await status()).toContain("Tape File plays hand_pick.wav (8000 frames at 44100 Hz)")
+    await evaluate(`document.querySelector('#engines button[data-engine="ACD"]').click(), true`)
+    await until(`document.getElementById('engname').textContent === 'ACD'`, "ACD selected")
+  }, 60_000)
+
+  test("a start that failed (a 404 on static-config.json) is tried again on the next call, a good start is kept", async () => {
+    // a second copy of the module (its own start state): the first fetch of static-config.json answers 404, the rest go through
+    const out = await evaluate(`(async () => {
+      const real = window.fetch; let cfg = 0
+      window.fetch = (u, o) => String(u).includes('static-config.json') && cfg++ === 0 ? Promise.resolve(new Response('no', { status: 404, statusText: 'Not Found' })) : real(u, o)
+      try {
+        const m = await import('./static-api.js?retry=1')
+        const first = await m.boot().then(() => 'ok', (e) => e.message)
+        const second = await m.boot().then((b) => b.served.length, (e) => e.message)
+        const fetched = cfg
+        await m.boot()
+        return { first, second, fetched, again: cfg }
+      } finally { window.fetch = real }
+    })()`) as { first: string; second: number | string; fetched: number; again: number }
+    expect(out.first).toMatch(/^static-config\.json: 404/)
+    expect(out.second).toBeGreaterThan(0)
+    expect(out.fetched).toBe(2)
+    expect(out.again).toBe(2) // the good start is kept
+  }, 60_000)
+
   test("every request stayed under the project path and none went to /api", () => {
     expect(served.length).toBeGreaterThan(10)
     expect(served.filter((p) => !p.startsWith(`/${SITE}/`) && p !== "/favicon.ico")).toEqual([]) // the browser's own favicon probe is not the page's

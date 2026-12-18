@@ -9,7 +9,7 @@ A patch editor for the synth engines of tracker-ff, the community firmware for t
 ## Engines
 
 - **OpenTracker 2.x:** ACD, FAT, VAP, WTFM, PERC
-- **Polyend open source:** CHIP
+- **Polyend open source:** CHIP, OXIDE (a tape style sample oscillator, its Tape File plays a WAV file of your own: Choose folder reads the card's Waves folder in Chrome and Edge, the WAV button picks one file in any browser)
 - **OpenTracker 3.x:** FM4, JU6, D-Type, CS-Type, A-Type, T-Type, 8-Type, Hand-Type, B-Type, Arc-Type
 - **FF-engines:** PHZ, Pluck, ALCO
 
@@ -20,11 +20,11 @@ Master section: delay, reverb, mixer and limiter as on the Tracker, plus two ins
 ## How to use
 
 1. Pick an engine. The patch list holds bundled starting patches. **Init** gives a blank patch.
-2. **Open file** loads a `.patch` from your computer. The editor switches to the engine of the file.
+2. **Open file** loads a `.patch` from your computer. You can also drag a `.patch` file onto the page. The editor switches to the engine of the file.
 3. Move the sliders. Double click a slider to reset it. Click a value and type a number such as `-6 dB`.
 4. Press **Randomize** (or `R`) to roll a new sound. A seed gives the same sound every time. Undo and redo work as usual.
 5. Play with the computer keys, the on-screen keyboard or a MIDI keyboard. Z and X shift the octave.
-6. Type a name and **Save**. The browser downloads `<name>.patch`. Copy it to the patch folder of your Tracker.
+6. Type a name and **Save**. The browser downloads `<name>.patch`. Copy it to the patch folder of your Tracker. In Chrome and Edge you can press **Choose folder** and pick the card or its patch folder instead. Save then writes into `Patches/<ENGINE>/` there, asks before it replaces a file and the patch list can show the patches of that folder.
 
 Notes:
 

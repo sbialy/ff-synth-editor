@@ -280,7 +280,7 @@ describe.skipIf(!haveEmsdk || !haveSets)("runtime modules", () => {
 
   test("refused: module ABI 2 (by the manifest, and by plug_wasm_abi() when the manifest lies), plugin ABI 2, a wrong hash, a wrong kind, a late engine, a second attach", async () => {
     const m = await host("runtime"), h = ff.hostAbi(m)
-    expect(h).toEqual({ abi: "1.1", wasmAbi: "1.0", level: 1 })
+    expect(h).toEqual({ abi: "1.6", wasmAbi: "1.0", level: 2 })
     const bad = await buildTilt("tilt2", ["-DPLUG_RT_WASM_ABI=((2<<16)|0)"])
     await expect(ff.verify(bad.bytes, bad.man, h, "master")).rejects.toThrow("module ABI 2.0, this host loads 1.0")
     const lie = { ...bad.man, wasm_abi: "1.0" }
@@ -290,9 +290,9 @@ describe.skipIf(!haveEmsdk || !haveSets)("runtime modules", () => {
     // the same refusals for a module of each set
     for (const id of ["phz", "ju6"]) {
       const bytes = modBytes(id), man = manOf(id)
-      await expect(ff.verify(bytes, { ...man, abi: "2.0" }, h, "synth")).rejects.toThrow("plugin ABI 2.0, this host has 1.1")
+      await expect(ff.verify(bytes, { ...man, abi: "2.0" }, h, "synth")).rejects.toThrow("plugin ABI 2.0, this host has 1.6")
       await expect(ff.verify(bytes, { ...man, wasm_abi: "2.0" }, h, "synth")).rejects.toThrow("module ABI 2.0, this host loads 1.0")
-      await expect(ff.verify(bytes, { ...man, min_host: 2 }, h, "synth")).rejects.toThrow("needs host level 2")
+      await expect(ff.verify(bytes, { ...man, min_host: 3 }, h, "synth")).rejects.toThrow("needs host level 3")
       await expect(ff.verify(bytes, man, h, "master")).rejects.toThrow("a synth module, not a master")
       const tampered = bytes.slice(); tampered[tampered.length - 9] ^= 1
       await expect(ff.verify(tampered, man, h, "synth")).rejects.toThrow("sha256")
@@ -340,15 +340,16 @@ describe.skipIf(!haveEmsdk || !haveSets)("runtime modules", () => {
     const wasms = (n: string) => Object.keys(lock.sets[n]!.files).filter((f) => f.endsWith(".wasm")).map((f) => f.slice(0, -5)).sort()
     expect(wasms("engines-os")).toEqual(["arc", "atype", "btype", "cstype", "dtype", "eight", "fm4", "hand", "ju6", "ttype"])
     expect(wasms("effects-os")).toEqual(["bbd", "dirt", "lofi", "phaser", "tape"])
-    expect(Object.keys(lock.sets.engines.files).filter((f) => f.endsWith(".wasm")).sort()).toEqual(["phz.wasm", "pluck.wasm"])
-    expect(Object.keys(lock.sets.effects.files).filter((f) => f.endsWith(".wasm")).sort()).toEqual(["console.wasm", "tube.wasm"])
+    expect(wasms("oxide")).toEqual(["oxide"])   // OXIDE: its own set, pinned to engines-os v1.6.1
+    expect(Object.keys(lock.sets.engines.files).filter((f) => f.endsWith(".wasm")).sort()).toEqual(["alco.wasm", "phz.wasm", "pluck.wasm"])
+    expect(Object.keys(lock.sets.effects.files).filter((f) => f.endsWith(".wasm")).sort()).toEqual(["console.wasm", "glue.wasm", "tube.wasm"])
     // notices ship with every set
     for (const s of Object.values(lock.sets)) expect(Object.keys(s.files)).toContain("NOTICE.md")
   })
 
   test("the compat check of scripts/modules.ts against vendor/FIRMWARE.json and engine_list.h, for every module of every set", () => {
     const idx = JSON.parse(readFileSync(join(modulesDir(), "index.json"), "utf8"))
-    expect(idx.modules.length).toBe(15 + 4)
+    expect(idx.modules.length).toBe(15 + 7)
     for (const mod of idx.modules) expect(compatProblems(JSON.parse(readFileSync(join(modulesDir(), mod.manifest), "utf8")), mod.visibility)).toEqual([])
     const pm = manOf("phz"), dm = manOf("dirt"), km = manOf("pluck")
     expect(compatProblems({ ...pm, synth: { ...pm.synth, stored: 9 } }, "private")[0]).toContain("numbers 9/130/130")

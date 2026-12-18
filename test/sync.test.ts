@@ -85,7 +85,7 @@ function engineList(source = read("synth-open/engine_list.h")): ListEntry[] {
  *  engines engine_list.h does not list (engines/engines.json rows the device adds to its run time list from the .plg, FIRMWARE.json unlisted: ALCO) */
 const tagEngines = () => {
   const s = [...makeList("SYNTH_ENGINES_ALL"), ...makeList("SYNTH_ENGINES_EXT")]
-  return [...engineList().map((e) => e.name).filter((n) => s.includes(n)), ...firmware.unlisted.map((u) => u.name)]
+  return [...engineList().map((e) => e.name).filter((n) => s.includes(n)), ...firmware.unlisted.map((u) => u.name)].filter((n) => !(firmware.runtimeOnly ?? []).includes(n)) // the tag's engines: the ones the editor adds at run time (OXIDE) are not the tag's
 }
 const num = (s: string) => Math.fround(Number(s.replace(/f$/, "")))
 
@@ -112,7 +112,7 @@ describe("the pinned firmware", () => {
     expect((firmware as any).experimental).toBeUndefined()
     expect(firmware.engines).toContain("PLK")
     expect(firmware.releaseEngines).toEqual(firmware.engines)
-    expect(firmware.releaseEngines.length).toBe(19)
+    expect(firmware.releaseEngines.length).toBe(20) // the 19 of the tag and OXIDE (scripts/firmware-overlay.py)
     expect(firmware.notInRelease).toEqual([])
     expect(firmware.builtinEngines).toEqual(makeList("SYNTH_ENGINES_ALL"))
     expect(firmware.modules.commit).toMatch(/^[0-9a-f]{40}$/)
@@ -149,25 +149,26 @@ describe("the pinned firmware", () => {
   test("the firmware's engine set (engines.mk) is the editor's: host, server, tests and the release set", () => {
     const diffs: string[] = []
     const all = tagEngines() // 1.4.0's 19: five built in, fourteen plugin engines (ALCO not in engine_list.h)
+    const ed = [...all, ...(firmware.runtimeOnly ?? [])] // and what the editor lists: OXIDE too (scripts/firmware-overlay.py)
     expect(makeList("SYNTH_ENGINES_ALL")).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
     expect(makeList("SYNTH_ENGINES_STOCK")).toEqual(makeList("SYNTH_ENGINES_ALL"))
-    expect(firmware.unlisted.map((u) => u.name)).toEqual(["ALCO"])
+    expect(firmware.unlisted.map((u) => u.name)).toEqual(["ALCO", "OXIDE"])
     expect(all.length).toBe(19)
     const same = (what: string, a: string[], b: string[]) => {
       for (const x of a) if (!b.includes(x)) diffs.push(`${what}: ${x} is in the firmware but not in the editor`)
       for (const x of b) if (!a.includes(x)) diffs.push(`${what}: ${x} is in the editor but not in the firmware`)
     }
-    same("vendor/FIRMWARE.json engines", all, firmware.engines)
+    same("vendor/FIRMWARE.json engines", ed, firmware.engines)
     same("default set", makeList("SYNTH_ENGINES_DEFAULT"), firmware.defaultEngines)
-    same("host engine list", without([...all, ...EXPERIMENTAL_ENGINES]), editorEngines.map((e) => e.name))
-    same("server ENGINES", [...all, ...EXPERIMENTAL_ENGINES], ENGINES) // (the static list, whatever modules are installed)
+    same("host engine list", without([...ed, ...EXPERIMENTAL_ENGINES]), editorEngines.map((e) => e.name))
+    same("server ENGINES", [...ed, ...EXPERIMENTAL_ENGINES], ENGINES) // (the static list, whatever modules are installed)
     same("server experimental engines", [], [...EXPERIMENTAL_ENGINES])
-    same("server POLYEND_ENGINES + OT3_MODULES + FF_ENGINES", all, [...POLYEND_ENGINES, ...Object.keys(OT3_MODULES), ...FF_ENGINES])
-    same("test helper ALL_ENGINES + PHZ + PLK + ALCO", all, [...ALL_ENGINES, "PHZ", "PLK", "ALCO"]) // the helpers keep the private ones apart
+    same("server POLYEND_ENGINES + OT3_MODULES + FF_ENGINES", ed, [...POLYEND_ENGINES, ...Object.keys(OT3_MODULES), ...FF_ENGINES])
+    same("test helper ALL_ENGINES + PHZ + PLK + ALCO", ed, [...ALL_ENGINES, "PHZ", "PLK", "ALCO", "OXIDE"]) // the helpers keep the private ones apart
     // 1.4.0: tracker-engines-os also carries CHIP (Polyend's, a plugin since 1.3.0), the OpenTracker 3.x ports are the rest
     same("server OT3_MODULES + CHIP = the tracker-engines-os engines", firmware.modules.engines, [...Object.keys(OT3_MODULES), "CHIP"])
-    same("release set", all.filter((e) => !NOT_IN_RELEASE.includes(e)), [...FIRMWARE_ENGINES])
-    same("release set in FIRMWARE.json", all.filter((e) => !firmware.notInRelease.includes(e)), firmware.releaseEngines)
+    same("release set", all.filter((e) => !NOT_IN_RELEASE.includes(e)), [...FIRMWARE_ENGINES].filter((e) => !(firmware.runtimeOnly ?? []).includes(e)))
+    same("release set in FIRMWARE.json", all.filter((e) => !firmware.notInRelease.includes(e)), firmware.releaseEngines.filter((e) => !(firmware.runtimeOnly ?? []).includes(e)))
     // the engines the release leaves out are real engines of the tree, and the editor marks every other one as on the Tracker
     for (const e of NOT_IN_RELEASE) diffs.push(`notInRelease: ${e}, the 1.4.0 release image has every engine`)
     for (const e of HIDDEN_ENGINES) diffs.push(`hidden: ${e}, every engine of the release image is on the page`)
@@ -177,7 +178,7 @@ describe("the pinned firmware", () => {
     const poly = editorEngines.filter((e) => e.group === "polyend").map((e) => e.name)
     if (!sortedAsc(order(poly))) diffs.push(`OpenTracker 2.x group is not in the firmware's list order: ${poly.join(" ")}`)
     const groupNames = (g: string) => editorEngines.filter((e) => e.group === g).map((e) => e.name)
-    same("group polyend-oss", without(["CHIP"]), groupNames("polyend-oss"))
+    same("group polyend-oss", without(["CHIP", "OXIDE"]), groupNames("polyend-oss"))
     same("group phz", without(["PHZ"]), groupNames("phz"))
     same("group plk", without(["PLK"]), groupNames("plk"))
     same("group alco", without(["ALCO"]), groupNames("alco"))
@@ -219,7 +220,7 @@ describe("the pinned firmware", () => {
     // ... and Pluck, our own, 18 / 0x8A, after Arc-Type
     expect(list.at(-1)).toEqual({ name: "PLK", stored: 18, typeId: 0x8a, def: "kPlkDef", patchId: 0x8a })
     // ALCO (ours, 1.3.0 on) has no engine_list.h line: its numbers are the engines.json row the device reads from the .plg, stored 22, 0x8E, free in the list
-    expect(firmware.unlisted).toEqual([{ name: "ALCO", id: "alco", stored: 22, patchEngine: 0x8e, typeId: 0x8e }])
+    expect(firmware.unlisted).toEqual([{ name: "ALCO", id: "alco", stored: 22, patchEngine: 0x8e, typeId: 0x8e }, { name: "OXIDE", id: "oxide", stored: 25, patchEngine: 0x91, typeId: 0x91 }])
     for (const u of firmware.unlisted) {
       expect(list.some((e) => e.stored === u.stored || e.typeId === u.typeId || e.patchId === u.patchEngine)).toBe(false)
       const ed = editorEngines.find((x) => x.name === u.name)
@@ -319,11 +320,11 @@ describe("the pinned firmware", () => {
   test("the editor's own expectations (test helpers, display names, UI groups) follow the firmware", () => {
     const diffs: string[] = []
     for (const e of editorEngines) {
-      const want = PARAM_COUNTS[e.name] ?? OT3_PARAM_COUNTS[e.name] ?? (e.name === "PHZ" ? 62 : e.name === "PLK" ? PLK_PARAM_COUNT : e.name === "ALCO" ? 74 : undefined)
+      const want = PARAM_COUNTS[e.name] ?? OT3_PARAM_COUNTS[e.name] ?? (e.name === "PHZ" ? 62 : e.name === "PLK" ? PLK_PARAM_COUNT : e.name === "ALCO" ? 74 : e.name === "OXIDE" ? 30 : undefined)
       if (want !== e.params) diffs.push(`engine ${e.name}: the test helpers expect ${want} parameters, the firmware has ${e.params}`)
       const ot3 = Object.keys(OT3_DISPLAY).includes(e.name)
       if ((e.group === "ot3") !== ot3) diffs.push(`engine ${e.name}: group ${e.group}`)
-      const group = ot3 ? "ot3" : e.name === "PHZ" ? "phz" : e.name === "PLK" ? "plk" : e.name === "ALCO" ? "alco" : e.name === "CHIP" ? "polyend-oss" : "polyend"
+      const group = ot3 ? "ot3" : e.name === "PHZ" ? "phz" : e.name === "PLK" ? "plk" : e.name === "ALCO" ? "alco" : e.name === "CHIP" || e.name === "OXIDE" ? "polyend-oss" : "polyend"
       if (e.group !== group) diffs.push(`engine ${e.name}: group ${e.group}, expected ${group}`)
       if (ot3 && e.display !== OT3_DISPLAY[e.name]) diffs.push(`engine ${e.name}: display name '${e.display}', expected '${OT3_DISPLAY[e.name]}'`)
     }
@@ -420,7 +421,7 @@ describe("the plugin engines (module repositories pinned by the tag's engines/ex
     expect([pe.tag, pe.commit]).toEqual([ext.engines.tag, ext.engines.tag_commit])
     // every set of modules.lock.json is the published release the firmware pins: repository (the public ones, the private ones name none), tag, commit and every file's sha256
     const all = JSON.parse(readFileSync(join(root, "modules.lock.json"), "utf8")).sets
-    expect(Object.keys(all).sort()).toEqual(Object.keys(ext).sort())
+    expect(Object.keys(all).filter((n) => n !== "oxide").sort()).toEqual(Object.keys(ext).sort()) // "oxide": the module set of an engine the tag does not have (engines-os v1.6.1, published)
     for (const n of Object.keys(ext)) {
       const l = all[n], e = ext[n]
       expect([n, l.tag, l.tag_commit, l.tag_status]).toEqual([n, e.tag, e.tag_commit, "published"])
@@ -432,7 +433,7 @@ describe("the plugin engines (module repositories pinned by the tag's engines/ex
     // every engine row the tag ships (no optional group) is an engine of the editor, with the same numbers: the SYNTH_ENGINES_EXT ones from engine_list.h,
     // the others (ALCO) from FIRMWARE.json unlisted, the run time list entry the device makes from the .plg
     const rows = JSON.parse(fromTag("engines/engines.json")).engines.filter((e: any) => !e.optional)
-    const unlisted = firmware.unlisted.map((u) => u.name)
+    const unlisted = firmware.unlisted.map((u) => u.name).filter((n) => !(firmware.runtimeOnly ?? []).includes(n))
     expect(rows.map((e: any) => e.name).sort()).toEqual([...makeList("SYNTH_ENGINES_EXT"), ...unlisted].sort())
     const list = [...engineList(), ...firmware.unlisted.map((u) => ({ name: u.name, stored: u.stored, typeId: u.typeId, patchId: u.patchEngine }))]
     const diffs: string[] = []

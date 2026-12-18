@@ -11,10 +11,12 @@ EngineDef kPlkDef = { "PLK", 0x8A, nullptr, 0, nullptr, 0, nullptr, 0, -1, 1, nu
 EngineDef kJu6Def = { "JU6", 0x81, nullptr, 0, nullptr, 0, nullptr, 0, -1, 1, nullptr, false };
 // not in the firmware's engine_list.h (tracker-ff 1.4.0 adds it at run time from its .plg): modules.cpp adds it to the list at attach (open::engineListAdd)
 EngineDef kAlcoDef = { "ALCO", 0x8E, nullptr, 0, nullptr, 0, nullptr, 0, -1, 1, nullptr, false };
+// OXIDE (tracker-ce's tape oscillator through psyn2plg): not in the 1.4.0 list either, added at run time like ALCO
+EngineDef kOxideDef = { "OXIDE", 0x91, nullptr, 0, nullptr, 0, nullptr, 0, -1, 1, nullptr, false };
 }
 
 polysynth::open::EngineDef& runtimeDef(int slot)
 {
-    polysynth::open::EngineDef* defs[] = { &polysynth::open::kPhzDef, &polysynth::open::kPlkDef, &polysynth::open::kJu6Def, &polysynth::open::kAlcoDef };
+    polysynth::open::EngineDef* defs[] = { &polysynth::open::kPhzDef, &polysynth::open::kPlkDef, &polysynth::open::kJu6Def, &polysynth::open::kAlcoDef, &polysynth::open::kOxideDef };
     return *defs[slot];
 }

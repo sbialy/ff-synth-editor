@@ -11,6 +11,7 @@ import { ensureBuilt } from "./helpers"
 import { EMSDK, buildWasm } from "../scripts/build-wasm"
 import { fetchModules, fromDir, lock, setDir } from "../scripts/modules"
 import { useTempModules } from "./temp-modules"
+import { INSTALL_RMS, KEY_UP, keyAndMeasure } from "./rms-probe"
 
 const CHROME = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 const ready = existsSync(CHROME) && existsSync(join(EMSDK, "upstream/emscripten/em++")) && existsSync(fromDir(lock.sets["effects-os"]!)) && existsSync(fromDir(lock.sets["engines-os"]!)) // the private inserts only where their set is installed
@@ -82,17 +83,6 @@ describe.skipIf(!ready)("Master inserts on the main page in headless Chrome", ()
   const setParam = (slot: number, index: number, value: number) =>
     evaluate(`(() => { const e = document.querySelector('#inscol-${slot} [data-index="${index}"]'); e.value = ${value}; e.dispatchEvent(new Event('input', { bubbles: true })); return e.value })()`)
   const mixer = (i: number) => evaluate(`(() => { const s = document.getElementById('insmixer'); s.value = '${i}'; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value })()`)
-  /** the mean played rms over a window of the worklet's own stats (one per ~85 ms) */
-  const listen = async (ms: number) => {
-    const seen = new Set<number>(), vals: number[] = []
-    const t0 = Date.now()
-    while (Date.now() - t0 < ms) {
-      const h = await evaluate("window.__inserts.heard")
-      if (h && !seen.has(h.rms + h.peak)) { seen.add(h.rms + h.peak); vals.push(h.rms) }
-      await sleep(40)
-    }
-    return vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length)
-  }
   const optionNames = (slot: number): Promise<string[]> => evaluate(`[...document.querySelectorAll('#inscol-${slot} .inssel option')].map((o) => o.textContent)`)
 
   let restoreModules = () => {}
@@ -160,19 +150,26 @@ describe.skipIf(!ready)("Master inserts on the main page in headless Chrome", ()
     expect(await evaluate("document.querySelectorAll('#inscol-0 .ip').length")).toBe(0)
   }, 60_000)
 
-  /** A fresh note every time (the same envelope): key down, the played rms of the 120..620 ms after it, key up and let it ring out. */
+  /** A fresh note every time (the same envelope): key down, the level of the whole note (sqrt of the summed squared rms of the first 800 ms), key up and let it ring out. The window is cut inside the page
+   *  from the time of the key down (test/rms-probe.ts), the test does not poll the stats over the DevTools connection. */
   const note = async () => {
-    await evaluate("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })), true")
-    await sleep(120)
-    const rms = await listen(500)
-    await evaluate("window.dispatchEvent(new KeyboardEvent('keyup', { key: 'a' })), true")
+    const { n, value, series } = await evaluate(keyAndMeasure("keydown", "energy", 0, 800))
+    await evaluate(KEY_UP)
     await sleep(700)
-    return rms
+    console.log(`  note: ${n} stats: ${series.join(" ")}`)
+    return value as number
   }
+  // The played level is measured inside the page from the key down (test/rms-probe.ts): the energy of the whole note does not depend on how late the sound starts or
+  // where the 85 ms stats blocks fall (the old mean of a window 120..620 ms after the key down moved by 30 % and more at a load average of 80). What a busy machine still
+  // moves is an underrun of the jitter buffer, so this test keeps three goes (retry), each from a clean chain. A chain that really leaves something in the signal is
+  // far off on every go (Dirt alone: 7 times the dry level).
   test("live audio through the chain: the played output is non-silent and changes when inserts are picked and comes back with Empty", async () => {
-    await evaluate("document.getElementById('livebtn').click(), true")
+    if (!(await evaluate("document.getElementById('livebtn').classList.contains('on')"))) await evaluate("document.getElementById('livebtn').click(), true") // still on after a failed go
+    await mixer(0); await pick(0, ""); await pick(1, "")
+    await sleep(300)
     await until("window.__inserts.live === true", "the chain in the worklet")
     await until("window.__inserts.heard", "the first stats of the worklet")
+    await evaluate(INSTALL_RMS)
     const dry = await note()
     const dry2 = await note()
     console.log(`played rms: dry ${dry.toFixed(4)} and again ${dry2.toFixed(4)}`)
@@ -205,7 +202,7 @@ describe.skipIf(!ready)("Master inserts on the main page in headless Chrome", ()
     expect(Math.abs(back - dry) / dry).toBeLessThan(0.15) // both empty and Hard Clip: the engine as it was
     await evaluate("document.getElementById('livebtn').click(), true")
     await until("document.getElementById('livebtn').textContent === 'Live audio: off'", "live audio off")
-  }, 120_000)
+  }, { timeout: 120_000, retry: 2 })
 
   test("the choice is stored with the editor state and comes back after a reload, parameters included", async () => {
     await pick(0, "Phaser")

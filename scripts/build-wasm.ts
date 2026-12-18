@@ -25,6 +25,7 @@ export const RUNTIME_ENGINES: Record<string, string[]> = {
   PLK: ["synth-open/engine_pluck.cpp", "synth-open/pluck/pluck.cpp"], // ours, the engines set
   JU6: ["synth-open/engine_ju6.cpp", "synth-open/ot-synths/ju6/ju6.cpp"], // a public OpenTracker port, built and published by the firmware repository
   ALCO: ["synth-open/engine_alco.cpp", "synth-open/alco/alco.cpp"], // ours, the engines set (not in the firmware's engine_list.h: added to the run time list at attach)
+  OXIDE: [], // public (tracker-engines-os), no browser twin in the firmware's sources: nothing to leave out, added to the run time list at attach like ALCO
 }
 
 /** The compile flags every engine source gets in the wasm host. A runtime engine module must be built with exactly these. */

@@ -136,8 +136,114 @@ int32_t filesNextPath(const char* path, char* out, uint32_t cap)
 }
 const plug_ext_files kFiles = { sizeof(plug_ext_files), filesCount, filesName, filesRead, filesWaveRef, filesReadPath, filesNextPath };
 
+// ---- PLUG_EXT_SAMPLE (ABI 1.6): OXIDE's Tape File, one long sample per part. The editor has no card either: the page hands the host the list
+// (ffm_samples_load: the bundled waves, the files of a folder the user picked, or the one WAV a browser without a folder picker lets the user pick), every
+// file already cut to PLUG_SAMPLE_FRAMES mono int16 frames with its own sample rate. load() does what the firmware's smpLoad (plug_synth.cpp) does: the
+// path the patch stores for the parameter (field 101) wins, else the list entry the value names (value - 1, 0 = none), the file in place is not copied
+// again, a path the list does not have leaves the part with no sample (OXIDE plays its tape oscillator). Inside service() only, like the device.
+struct SampleFile
+{
+    char path[PLUG_FILES_PATH] = {};
+    uint32_t rate = 44100;
+    std::vector<int16_t> pcm;
+};
+std::vector<SampleFile> gSamples;
+constexpr int kSmpParts = 3;
+int16_t gSmpData[kSmpParts][PLUG_SAMPLE_FRAMES];
+plug_sample gSmp[kSmpParts];
+struct SmpPart
+{
+    char key[PLUG_FILES_PATH + 8] = {};
+    int32_t status = 0;
+    bool have = false;
+};
+SmpPart gSmpPart[kSmpParts];
+uint32_t gSmpSerial = 0;
+const plug_sample kNoSample = { nullptr, 0, 0, 60, 0 };
+
+// the MIDI note a sample file plays at its own rate, CE's rule (plug_files.h sampleBaseNote): "<name>_<A..G>[#|b][-]<0..9>.wav", else 60
+uint32_t sampleBaseNote(const char* path)
+{
+    const char* q = std::strrchr(path, '_');
+    if (!q) return 60;
+    static const int8_t kSemi[7] = { 9, 11, 0, 2, 4, 5, 7 };
+    const unsigned l = unsigned((*++q | 0x20) - 'a');
+    if (l > 6u) return 60;
+    int note = kSemi[l];
+    if (*++q == '#') note++, q++;
+    else if (*q == 'b') note--, q++;
+    const bool neg = *q == '-';
+    q += neg;
+    const unsigned oct = unsigned(*q - '0');
+    if (oct > 9u || q + 1 != std::strrchr(path, '.')) return 60;
+    const int midi = ((neg ? -int(oct) : int(oct)) + 1) * 12 + note;
+    return midi >= 0 && midi <= 127 ? uint32_t(midi) : 60u;
+}
+int sampleFind(const char* path)
+{
+    for (size_t i = 0; i < gSamples.size(); i++)
+        if (!std::strcmp(gSamples[i].path, path)) return int(i);
+    return -1;
+}
+int32_t smpLoad(uint32_t part, uint32_t param)
+{
+    if (!gInService) return PLUG_FILES_E_CONTEXT;
+    if (part >= uint32_t(kSmpParts) || param > 0xFFFFu) return PLUG_FILES_E_NONE;
+    SmpPart& sp = gSmpPart[part];
+    char path[PLUG_FILES_PATH + 8] = {};
+    if (open::partWaveRef(int(part), int(param), path, PLUG_FILES_PATH) < 0)
+    {   // no stored path: the list entry of the value
+        path[0] = 0;
+        const float* values = nullptr;
+        int count = 0;
+        const open::EngineDef* d = open::partPatch(int(part), &values, &count);
+        const int idx = (d && values && int(param) < count) ? int(values[param] + 0.5f) : 0;
+        if (idx > 0)
+        {
+            if (idx - 1 < int(gSamples.size())) std::snprintf(path, sizeof(path), "%s", gSamples[size_t(idx - 1)].path);
+            else std::snprintf(path, sizeof(path), "#%d", idx);   // past the end of the list: missing
+        }
+    }
+    if (sp.have && !std::strcmp(sp.key, path)) return sp.status;
+    plug_sample& out = gSmp[part];
+    out.frames = 0;
+    int32_t r = PLUG_FILES_E_NONE;
+    if (path[0] && path[0] != '#')
+    {
+        int at = sampleFind(path);
+        if (at < 0)
+        {   // a path with a folder reaches the file of that base name directly in the list (plug_files.h waveFlatName)
+            const char* slash = std::strrchr(path, '/');
+            if (slash) at = sampleFind(slash + 1);
+        }
+        if (at >= 0)
+        {
+            const SampleFile& f = gSamples[size_t(at)];
+            std::memcpy(gSmpData[part], f.pcm.data(), sizeof(int16_t) * f.pcm.size());
+            out.data = gSmpData[part];
+            out.rate = f.rate ? f.rate : 44100u;
+            out.base_note = sampleBaseNote(path);
+            out.serial = ++gSmpSerial;
+            out.frames = uint32_t(f.pcm.size());
+            r = int32_t(f.pcm.size());
+        }
+    }
+    if (r <= 0) out.serial = ++gSmpSerial;
+    std::snprintf(sp.key, sizeof(sp.key), "%s", path);
+    sp.status = r;
+    sp.have = true;
+    return r;
+}
+const plug_sample* smpGet(uint32_t part) { return part < uint32_t(kSmpParts) ? &gSmp[part] : &kNoSample; }
+const plug_ext_sample kSample = { sizeof(plug_ext_sample), smpLoad, smpGet };
+
 // always answered (an empty list says "no wave"): a plugin asks once at init, before the page has handed over the set
-const void* hostQuery(uint32_t id) { return id == PLUG_EXT_FILES ? &kFiles : nullptr; }
+const void* hostQuery(uint32_t id)
+{
+    if (id == PLUG_EXT_FILES) return &kFiles;
+    if (id == PLUG_EXT_SAMPLE) return &kSample;
+    return nullptr;
+}
 float fSin(float x) { return sinf(x); }
 float fCos(float x) { return cosf(x); }
 float fTan(float x) { return tanf(x); }
@@ -210,7 +316,7 @@ struct RuntimeSpec
     bool listed;
 };
 constexpr RuntimeSpec kSpecs[] = { { "PHZ", 0x82, 8, 0x82, true }, { "PLK", 0x8A, 18, 0x8A, true }, { "JU6", 0x81, 7, 0x81, true },
-                                   { "ALCO", 0x8E, 22, 0x8E, false } };
+                                   { "ALCO", 0x8E, 22, 0x8E, false }, { "OXIDE", 0x91, 25, 0x91, false } };
 constexpr int kRuntimeEngines = sizeof(kSpecs) / sizeof(kSpecs[0]);
 RuntimeEngine gEngines[kRuntimeEngines];
 bool gListFrozen = false;
@@ -221,7 +327,7 @@ ISynthEngine* engineAt()
 {
     return gEngines[I].def && gEngines[I].adapter.x ? &gEngines[I].adapter : nullptr;
 }
-ISynthEngine* (*const kEngineFns[kRuntimeEngines])() = { engineAt<0>, engineAt<1>, engineAt<2>, engineAt<3> };
+ISynthEngine* (*const kEngineFns[kRuntimeEngines])() = { engineAt<0>, engineAt<1>, engineAt<2>, engineAt<3>, engineAt<4> };
 
 // PLUG_FMT_* -> open::Fmt. The numbers are frozen for the plugin ABI (0 .. 14 as the shim's, 15 = PLUG_FMT_UNIT), the shim of
 // tracker-ff 1.1.0 puts kUnit after PERC's two formats, so 15 is mapped by name.
@@ -408,6 +514,39 @@ EMSCRIPTEN_KEEPALIVE int ffm_waves_load(const uint8_t* b, uint32_t n)
     std::sort(set.begin(), set.end(), [](const WaveFile& a, const WaveFile& c) { return std::strcmp(a.path, c.path) < 0; });
     gWaves = std::move(set);
     return int(gWaves.size());
+}
+
+// The sample list behind PLUG_EXT_SAMPLE (public/waves.js buildSampleBlob): u32 count, then per file PLUG_FILES_PATH bytes of path (NUL padded), u32 rate, u32
+// frames (1..PLUG_SAMPLE_FRAMES, the page cut the file) and the frames as int16, little endian. Replaces the list (sorted by path), the parts load their
+// sample again at the next service call. Returns the count, or -1 for a blob that does not parse (the old list stays).
+EMSCRIPTEN_KEEPALIVE int ffm_samples_load(const uint8_t* b, uint32_t n)
+{
+    std::vector<SampleFile> set;
+    uint32_t count = 0, at = 4;
+    if (!b || n < 4) return -1;
+    std::memcpy(&count, b, 4);
+    if (count > PLUG_FILES_MAX) return -1;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint32_t rate = 0, frames = 0;
+        if (at + PLUG_FILES_PATH + 8 > n) return -1;
+        SampleFile w;
+        std::memcpy(w.path, b + at, PLUG_FILES_PATH);
+        w.path[PLUG_FILES_PATH - 1] = 0;
+        std::memcpy(&rate, b + at + PLUG_FILES_PATH, 4);
+        std::memcpy(&frames, b + at + PLUG_FILES_PATH + 4, 4);
+        at += PLUG_FILES_PATH + 8;
+        if (!plug::wavePathOk(w.path) || frames == 0 || frames > PLUG_SAMPLE_FRAMES || at + 2 * frames > n) return -1;
+        w.rate = rate;
+        w.pcm.resize(frames);
+        std::memcpy(w.pcm.data(), b + at, 2 * frames);
+        at += 2 * frames;
+        set.push_back(std::move(w));
+    }
+    std::sort(set.begin(), set.end(), [](const SampleFile& a, const SampleFile& c) { return std::strcmp(a.path, c.path) < 0; });
+    gSamples = std::move(set);
+    for (SmpPart& p : gSmpPart) p.have = false;
+    return int(gSamples.size());
 }
 
 // 0 ok, else an error code (ffmod.js has the texts): 1 list in use, 2 not a synth, 3 no extension, 4 layout, 5 numbers, 6 too many

@@ -1,7 +1,7 @@
-// Tracker FF runtime plugin ABI 1.4 (1.0: master inserts. 1.1: synth engines, PLUG_EXT_SYNTH, more libm. 1.2: PLUG_EXT_CHORD,
+// Tracker FF runtime plugin ABI 1.6 (1.0: master inserts. 1.1: synth engines, PLUG_EXT_SYNTH, more libm. 1.2: PLUG_EXT_CHORD,
 // enum parameters of synth engines up to 128 values. 1.3: PLUG_EXT_TEMPO, the sequencer's tempo and beat for master inserts, PLUG_EXT_TAIL quiet() for
 // master inserts that make sound of their own. 1.4: host level 2, PLUG_EXT_FILES, the optional service and view of
-// PLUG_EXT_SYNTH). MIT licence, see synth-open/plug/README.md.
+// PLUG_EXT_SYNTH. 1.5: the optional cpu_rules of PLUG_EXT_SYNTH. 1.6: PLUG_EXT_NOTE, the real note velocity). MIT licence, see synth-open/plug/README.md.
 // Format reference: synth-open/plug/README.md. Plain C, shared by the host (firmware) and by plugins (any licence).
 //
 // File layout (.plg, little endian):
@@ -29,7 +29,7 @@ extern "C" {
 
 #define PLUG_MAGIC 0x31474C50u   // "PLG1"
 #define PLUG_ABI_MAJOR 1         // bumped only for an incompatible change: a host refuses any other major
-#define PLUG_ABI_MINOR 4         // additive changes: new tail fields, new optional entry points, new host services
+#define PLUG_ABI_MINOR 6         // additive changes: new tail fields, new optional entry points, new host services
 #define PLUG_HOST_LEVEL 2        // host service table level, a plugin's min_host must be <= this (2: host->query answers PLUG_EXT_FILES)
 
 enum
@@ -45,7 +45,7 @@ enum
 enum
 {
     PLUG_CPU_CM4F = 1,   // Cortex-M4F, fpv4-sp-d16, hard float (original Tracker, MK66)
-    PLUG_CPU_CM7 = 2,    // Cortex-M7, fpv5 (Tracker+ / Mini, IMX), no host yet
+    PLUG_CPU_CM7 = 2,    // Cortex-M7, fpv5 (Tracker+ / Mini, IMX): only the IMX host runs it (build_plug.py --cpu cm7)
 };
 
 // plug_file_header.flags
@@ -76,6 +76,8 @@ enum
     PLUG_EXT_FILES = 5,   // plug_ext_files (declared below, ABI 1.4), asked through plug_host.query: host level 2
     PLUG_EXT_CHORD = 6,   // plug_ext_chord (declared below, ABI 1.2): a synth engine that plays a MIDI Chord step as one voice
     PLUG_EXT_STRUM = 7,   // plug_ext_strum (declared below), asked through plug_host.query: the project's Strum ramp depth
+    PLUG_EXT_NOTE = 8,    // plug_ext_note (declared below, ABI 1.6), asked through plug_host.query: the real velocity of the note being started
+    PLUG_EXT_SAMPLE = 9,  // plug_ext_sample (declared below, ABI 1.6 tail of firmware 2.1.0), asked through plug_host.query: a long sample per part
 };
 
 typedef struct
@@ -252,6 +254,22 @@ enum
 #define PLUG_SYNTH_LAYOUT(voice, params, note, scratch) \
     ((uint32_t)(voice) | ((uint32_t)(params) << 8) | ((uint32_t)(note) << 20) | ((uint32_t)((scratch) >> 3) << 26))
 
+enum
+{   // plug_cpu_rule.kind (ABI 1.5)
+    PLUG_CPU_CAP = 1,    // cap: the highest value a Vary may move the param to (an off / on switch is cap 0), a value above it is kept
+    PLUG_CPU_MASK = 2    // mask: bit n set = the enum value n is heavy (n 0..31), a Vary never moves the param onto it nor off it
+};
+#define PLUG_CPU_RULES_MAX 16u
+typedef struct
+{
+    uint8_t param;    // index into params[]
+    uint8_t kind;     // PLUG_CPU_*
+    uint8_t pad[2];   // 0
+    float cap;        // kind PLUG_CPU_CAP
+    uint32_t mask;    // kind PLUG_CPU_MASK
+} plug_cpu_rule;      // 12 bytes
+#define PLUG_CPU_CAP_RULE(param, cap) { (param), PLUG_CPU_CAP, { 0, 0 }, (cap), 0u }       // a table entry: `static const plug_cpu_rule kRules[] = { ... }`
+#define PLUG_CPU_MASK_RULE(param, mask) { (param), PLUG_CPU_MASK, { 0, 0 }, 0.0f, (mask) }
 typedef struct
 {
     uint32_t struct_size;
@@ -301,6 +319,13 @@ typedef struct
     // view: one cycle (or a short stretch) of what the oscillator plays with these values, n samples (n <= PLUG_VIEW_MAX), full scale
     // -127..127. A pure read of tables, no state changes: the patch editor draws it. Not called for an engine without it.
     void (*view)(const float* values, uint32_t count, int8_t* out, uint32_t n);
+    // ---- ABI 1.5, optional tail (NULL / 0 = none): the options of this engine that take a lot of processing time, for the patch Vary
+    // and Randomize (F4 on the patch editor), which never switch a heavy option on. rules points at cpu_rule_count entries (<= PLUG_CPU_RULES_MAX)
+    // inside the engine's text. A host before ABI 1.5 reads nothing past view (struct_size) and varies as it did, a 1.5 host reads these only
+    // when struct_size covers them (PLUG_HAS) and ignores an entry whose param is not below param_count or whose kind it does not know.
+    // Module metadata only: nothing of it is stored in a patch, a project or a file.
+    const plug_cpu_rule* cpu_rules;
+    uint32_t cpu_rule_count;
 } plug_ext_synth;
 #define PLUG_VIEW_MAX 256u
 
@@ -351,7 +376,7 @@ typedef struct
 
 // ---- PLUG_EXT_CHORD (ABI 1.2): paraphony. A synth engine that can sound a whole chord in one voice (one filter, one set of
 // envelopes for every chord note) answers this query with the indices of two of its own parameters:
-//   param_index  an enum of exactly PLUG_CHORD_COUNT values in the order of plug_chord.h (the MIDI Chord FX table, 0 = the
+//   param_index  an enum of PLUG_CHORD_COUNT values (a host accepts 68 up to that, a higher chord value plays as plain notes) in the order of plug_chord.h (the MIDI Chord FX table, 0 = the
 //                played note alone). The engine reads p->end[param_index] in note_on and latches it in the voice: the host
 //                may change the value right after note_on returns.
 //   mode_param   an enum: 0 Poly (the engine as it was, Chord is not sounded), 1 Para (every note plays its chord in one voice).
@@ -403,6 +428,48 @@ typedef struct
     uint32_t struct_size;
     uint32_t ramp_pct;
 } plug_ext_strum;
+// PLUG_EXT_NOTE (ABI 1.6), asked through plug_host.query (a host before 1.6 answers NULL, and so does one that has no real note
+// velocity to give: the engine then has only SynthNote.velocity). The answer is a LIVE pointer into firmware RAM, valid for the life
+// of the plugin: ask once, read `velocity` inside note_on only (the host writes it right before every note_on call, in the same
+// context, so it belongs to that note and no other). velocity is the played note's own velocity 0..1 (the MIDI velocity / 127, a
+// step's Volume column 0..100 as velocity 0..127): it is NOT SynthNote.velocity, which stays 1.0 for an engine with a Volume
+// parameter (the host applies the velocity as gain through Volume), so an engine's old velocity parameters keep their sound.
+// A reader only reads fields inside struct_size (PLUG_HAS).
+typedef struct
+{
+    uint32_t struct_size;
+    float velocity;
+} plug_ext_note;
+
+// PLUG_EXT_SAMPLE, asked through plug_host.query (a host without it answers NULL: the engine plays without a sample, its fallback). For a
+// synth engine with one sample slot (a CE SampleSlot through psyn2plg: OXIDE's Tape Sample). The engine names the slot by one of its wave
+// file parameters (the PLUG_EXT_FILES shape: an integer 0..1024 named "<x> File", the patch editor's row, the patch stores the path next to
+// the index). The HOST owns the sample memory (one SDRAM slice per part, PLUG_SAMPLE_FRAMES mono int16 frames, the first channel of the
+// file as read_wave reads it) and reads the file, from the same /Waves list and by the same stored path as PLUG_EXT_FILES.
+//   load  MAIN THREAD, from plug_ext_synth.service only (anywhere else PLUG_FILES_E_CONTEXT): makes the part's sample the file parameter
+//         `param` of the part's patch names now (the stored path, else entry value - 1 of the list, value 0 = none). The file that is in
+//         place already is not read again. Returns the frames in place (1..PLUG_SAMPLE_FRAMES), 0 for none, or PLUG_FILES_E_* (NONE: the
+//         file is not on the card, LONG: more than PLUG_SAMPLE_FRAMES frames, FORMAT, CARD): the part then has no sample (the engine plays
+//         its fallback) and the host tells the user once per pick.
+//   get   AUDIO CONTEXT (note_on, render) or main thread: the part's sample, a live pointer into firmware RAM valid for the life of the
+//         plugin, frames 0 = none. load stores frames 0 before it writes the slice and the new frames last (aligned stores, the audio
+//         interrupt preempts the main thread, never the other way), so a block reads the old sample whole, none, or the new one whole.
+// A reader only reads fields inside struct_size (PLUG_HAS).
+#define PLUG_SAMPLE_FRAMES 32768u   // per part: 64 KB of int16, 0.74 s at 44.1 kHz, the same on every unit
+typedef struct
+{
+    const int16_t* data;   // frames mono int16 frames (channel count 1)
+    uint32_t frames;       // 0 = no sample
+    uint32_t rate;         // the file's sample rate in Hz
+    uint32_t base_note;    // MIDI note the file plays at its own rate: a note in its name (C4, F#3, Bb2) as CE reads it, else 60
+    uint32_t serial;       // changes at every load that changes the sample
+} plug_sample;
+typedef struct
+{
+    uint32_t struct_size;
+    int32_t (*load)(uint32_t part, uint32_t param);
+    const plug_sample* (*get)(uint32_t part);
+} plug_ext_sample;
 
 struct plug_host
 {

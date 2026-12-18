@@ -3,17 +3,19 @@
 // with their runtime modules loaded (server/wasm-host.ts), and the engine list is merged. Without the modules built, the editor has the other engines.
 import { hostBinary } from "../scripts/build"
 import { OT3_MODULES } from "./engines"
-import { firmware } from "./firmware"
+import { WASM_ENGINES } from "./firmware"
 import { sharedWasmHost, type WasmHost } from "./wasm-host"
 
 type Resolver = { resolve: (v: any) => void; reject: (e: Error) => void }
 
 export class HostClient {
-  private proc: ReturnType<typeof Bun.spawn>
+  private proc!: ReturnType<typeof Bun.spawn>
   private pending: Resolver[] = []
   private buffer = ""
   private chain: Promise<unknown> = Promise.resolve()
+  /** set when the process exited: the next request starts a new one (unless `close` was called), the requests in flight failed with this error */
   private dead: Error | null = null
+  private closed = false
   /** the wasm host with the private engine modules, once `ready` has resolved (null: not built here) */
   wasm: WasmHost | null = null
   readonly ready: Promise<void>
@@ -23,19 +25,29 @@ export class HostClient {
     return this.wasm?.engines ?? []
   }
 
-  constructor(binary = hostBinary) {
+  constructor(private binary = hostBinary) {
     this.ready = sharedWasmHost().then((w) => { this.wasm = w }, (e) => { console.error("private engine modules not loaded:", e); this.wasm = null })
-    this.proc = Bun.spawn([binary, "--serve"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" })
-    void this.pump()
-    void this.proc.exited.then((code) => {
+    this.start()
+  }
+
+  /** Starts the native process. The handlers of an earlier process do nothing once this one has replaced it. */
+  private start() {
+    const proc = Bun.spawn([this.binary, "--serve"], { stdin: "pipe", stdout: "pipe", stderr: "inherit" })
+    this.proc = proc
+    this.dead = null
+    this.buffer = ""
+    void this.pump(proc)
+    void proc.exited.then((code) => {
+      if (this.proc !== proc) return
       this.dead = new Error(`poly_host exited (${code})`)
       for (const p of this.pending.splice(0)) p.reject(this.dead)
     })
   }
 
-  private async pump() {
+  private async pump(proc: ReturnType<typeof Bun.spawn>) {
     const decoder = new TextDecoder()
-    for await (const chunk of this.proc.stdout as ReadableStream<Uint8Array>) {
+    for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+      if (this.proc !== proc) return
       this.buffer += decoder.decode(chunk, { stream: true })
       let nl: number
       while ((nl = this.buffer.indexOf("\n")) >= 0) {
@@ -55,11 +67,15 @@ export class HostClient {
   /** Sends one request. Resolves with the answer object, throws when the host reports ok:false. */
   request<T = any>(req: Record<string, unknown>): Promise<T> {
     const run = async () => {
-      if (this.dead) throw this.dead
+      if (this.dead) {
+        if (this.closed) throw this.dead
+        console.error(`${this.dead.message}: starting poly_host again`)
+        this.start()
+      }
       await this.ready
       const eng = (req.engine ?? (req.patch as any)?.engine) as string | undefined
       let answer: any
-      if (typeof eng === "string" && firmware.private.engines.includes(eng)) {
+      if (typeof eng === "string" && WASM_ENGINES.includes(eng)) {
         // a private engine: only the wasm host has it. Without its module this build does not offer it.
         answer = this.wasm && this.wasm.engines.includes(eng) ? this.wasm.request(req) : { ok: false, error: `engine ${eng} is not available in this build (its runtime module is not installed)` }
       } else {
@@ -102,6 +118,8 @@ export class HostClient {
   }
 
   close() {
+    this.closed = true
+    this.dead ??= new Error("poly_host exited (closed)")
     try {
       ;(this.proc.stdin as import("bun").FileSink).end()
     } catch {}

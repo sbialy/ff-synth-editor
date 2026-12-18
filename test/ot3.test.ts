@@ -36,7 +36,7 @@ test("the host lists the ten engines with the firmware voice caps, grouped as Op
   const ot3 = e.engines.filter((x: any) => x.group === "ot3")
   expect(ot3.map((x: any) => x.name)).toEqual([...OT3_ENGINES])
   expect(e.engines.filter((x: any) => x.group === "polyend").map((x: any) => x.name)).toEqual(["ACD", "FAT", "VAP", "WTFM", "PERC"])
-  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP"])
+  expect(e.engines.filter((x: any) => x.group === "polyend-oss").map((x: any) => x.name)).toEqual(["CHIP", "OXIDE"])
   expect(e.engines.filter((x: any) => x.group === "phz").map((x: any) => x.name)).toEqual(PHZ_ONLY)
   expect(e.engines.filter((x: any) => x.group === "plk").map((x: any) => x.name)).toEqual(PLK_ONLY)
   expect(e.engines.filter((x: any) => x.group === "experimental").map((x: any) => x.name)).toEqual([])

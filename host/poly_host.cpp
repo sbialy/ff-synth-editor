@@ -209,7 +209,7 @@ struct Ot3Name
 const Ot3Name kOt3Names[] = { { 0x80, "FM4" },    { 0x81, "JU6" },    { 0xA2, "D-Type" }, { 0x83, "CS-Type" }, { 0x84, "A-Type" },
                               { 0x85, "T-Type" }, { 0x86, "8-Type" }, { 0x87, "Hand-Type" }, { 0x88, "B-Type" }, { 0x89, "Arc-Type" } };
 
-// The groups of the page besides "OpenTracker 3.x" and the "OpenTracker 2.x" default (key "polyend", kept for the API): CHIP is "Polyend open source" (key "polyend-oss"), PHZ has its own ("phz", a phase distortion engine, the Polyend
+// The groups of the page besides "OpenTracker 3.x" and the "OpenTracker 2.x" default (key "polyend", kept for the API): CHIP and OXIDE are "Polyend open source" (key "polyend-oss"), PHZ has its own ("phz", a phase distortion engine, the Polyend
 // Synth's) and Pluck ("plk", a Karplus-Strong engine, a release engine since tracker-ff 1.2.0). Pluck's page name is Pluck (its picker name is PLK).
 // test/sync.test.ts checks the ids against the firmware's engine_list.h.
 constexpr int kPhzTypeId = 0x82;
@@ -217,9 +217,11 @@ constexpr int kPluckTypeId = 0x8A;
 constexpr int kChipTypeId = int(polysynth::InstrumentTypeId::kChiptuneSynth);
 // ALCO ("alco", a two oscillator algorithm synth, tracker-ff 1.4.0): not in engine_list.h, the wasm host adds it to the run time list
 constexpr int kAlcoTypeId = 0x8E;
+// OXIDE (a tape sample slot synth, Polyend open source code like CHIP, run time only: a wasm module, the host adds it to the list like ALCO)
+constexpr int kOxideTypeId = 0x91;
 const char* groupOf(int typeId, bool ot3)
 {
-    return ot3 ? "ot3" : typeId == kPhzTypeId ? "phz" : typeId == kPluckTypeId ? "plk" : typeId == kAlcoTypeId ? "alco" : typeId == kChipTypeId ? "polyend-oss" : "polyend";
+    return ot3 ? "ot3" : typeId == kPhzTypeId ? "phz" : typeId == kPluckTypeId ? "plk" : typeId == kAlcoTypeId ? "alco" : typeId == kChipTypeId || typeId == kOxideTypeId ? "polyend-oss" : "polyend";
 }
 const char* displayOf(const char* name, int typeId, const char* ot3Display)
 {

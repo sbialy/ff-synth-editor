@@ -3,12 +3,12 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { HostClient } from "../server/host"
 import { build, hostBinary } from "../scripts/build"
-import { firmware } from "../server/firmware"
+import { firmware, WASM_ENGINES } from "../server/firmware"
 import { WasmHost, privateModules } from "../server/wasm-host"
 import { wasmStreamManual } from "../server/live"
 
 /** PHZ, PLK and ALCO are private: they exist in this build only when their runtime modules are installed (scripts/build-wasm.ts runtime, scripts/modules.ts). */
-export const privateEngines: string[] = privateModules().map((m) => m.name).filter((n) => firmware.private.engines.includes(n))
+export const privateEngines: string[] = privateModules().map((m) => m.name).filter((n) => WASM_ENGINES.includes(n))
 export const havePrivate = (...names: string[]) => names.every((n) => privateEngines.includes(n))
 /** test() for what needs the private engines (skipped in a public build without them) */
 export const testPrivate = (...names: string[]) => (havePrivate(...names) ? test : test.skip)
@@ -20,13 +20,14 @@ export const PARAM_COUNTS: Record<string, number> = { ACD: 32, FAT: 25, VAP: 60,
 /** The OpenTracker 3.x module engines (opentracker-synths): name -> parameters, display name on the OpenTracker Synth page */
 /** the engines of the server list that this build has (PHZ and PLK only with their runtime modules) */
 import { ENGINES as ALL_SERVER_ENGINES } from "../server/engines"
-export const SERVED_ENGINES: string[] = ALL_SERVER_ENGINES.filter((e) => !firmware.private.engines.includes(e) || privateEngines.includes(e))
+export const SERVED_ENGINES: string[] = ALL_SERVER_ENGINES.filter((e) => !WASM_ENGINES.includes(e) || privateEngines.includes(e))
 /** the engine names of a list that this build has */
-export const available = (names: readonly string[]) => names.filter((e) => !firmware.private.engines.includes(e) || privateEngines.includes(e))
+export const available = (names: readonly string[]) => names.filter((e) => !WASM_ENGINES.includes(e) || privateEngines.includes(e))
 /** the private engines of the firmware release image and of the experimental set that this build has, in list order */
 export const PHZ_ONLY: string[] = privateEngines.filter((e) => e === "PHZ")
 export const PLK_ONLY: string[] = privateEngines.filter((e) => e === "PLK")
 export const ALCO_ONLY: string[] = privateEngines.filter((e) => e === "ALCO")
+export const OXIDE_ONLY: string[] = privateEngines.filter((e) => e === "OXIDE")
 export const OT3_ENGINES = ["FM4", "JU6", "DTYPE", "CSTYPE", "ATYPE", "TTYPE", "8TYPE", "HANDTYPE", "BTYPE", "ARCTYPE"] as const
 export const OT3_PARAM_COUNTS: Record<string, number> = { FM4: 43, JU6: 27, DTYPE: 35, CSTYPE: 67, ATYPE: 46, TTYPE: 73, "8TYPE": 56, HANDTYPE: 52, BTYPE: 27, ARCTYPE: 62 }
 export const OT3_DISPLAY: Record<string, string> = { FM4: "FM4", JU6: "JU6", DTYPE: "D-Type", CSTYPE: "CS-Type", ATYPE: "A-Type", TTYPE: "T-Type", "8TYPE": "8-Type", HANDTYPE: "Hand-Type", BTYPE: "B-Type", ARCTYPE: "Arc-Type" }

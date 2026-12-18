@@ -9,7 +9,7 @@
 // Bundled by scripts/pages.ts (Bun.build) into dist/static-api.js.
 import { resolveTyped, nudgeText, type Param } from "../server/typed"
 import { attachSynthIfSlot, checkManifest, loadModule, verify } from "../public/ffmod.js"
-import { attachWaves, buildWaveBlob, loadWaveSet } from "../public/waves.js"
+import { attachSamples, attachWaves, buildSampleBlob, buildWaveBlob, loadWaveSet, tapeFiles } from "../public/waves.js"
 
 type Json = Record<string, any>
 /** written by scripts/pages.ts from vendor/FIRMWARE.json and server/engines.ts */
@@ -22,30 +22,40 @@ class HttpError extends Error {
   }
 }
 
-type Booted = { M: any; cfg: StaticConfig; served: string[]; engines: { module: WebAssembly.Module; bytes: Uint8Array; man: Json }[]; hostModule: WebAssembly.Module; hostBytes: ArrayBuffer; waves: Uint8Array | null; problems: string[] }
+type Booted = { M: any; samples: Uint8Array | null; waveSet: any; cfg: StaticConfig; served: string[]; engines: { module: WebAssembly.Module; bytes: Uint8Array; man: Json }[]; hostModule: WebAssembly.Module; hostBytes: ArrayBuffer; waves: Uint8Array | null; problems: string[] }
 let booted: Promise<Booted> | null = null
 let tmp = 0
 
-/** The host on this thread, the module set loaded and checked once. */
+/** The host on this thread, the module set loaded and checked once. A start that failed (a dropped connection, a 404) is not kept: the next call starts again. */
 export function boot(): Promise<Booted> {
-  return (booted ??= (async () => {
-    const cfg: StaticConfig = await (await fetch(url("static-config.json"))).json()
-    const hostBytes = await (await fetch(url("wasm/runtime/poly.wasm"))).arrayBuffer()
+  if (booted) return booted
+  const attempt: Promise<Booted> = (async () => {
+    const need = async (p: string) => {
+      const r = await fetch(url(p))
+      if (!r.ok) throw new Error(`${p}: ${r.status} ${r.statusText}`.trim())
+      return r
+    }
+    const cfg: StaticConfig = await (await need("static-config.json")).json()
+    const hostBytes = await (await need("wasm/runtime/poly.wasm")).arrayBuffer()
     const hostModule = await WebAssembly.compile(hostBytes)
     const factory = (await import(/* @vite-ignore */ url("wasm/runtime/poly.mjs"))).default
     const M = await factory({ instantiateWasm: (imports: any, done: any) => { done(new WebAssembly.Instance(hostModule, imports), hostModule); return {} } })
     const engines: Booted["engines"] = []
     const problems: string[] = []
     // the curated wave set (public/waves) behind the host's files service, for ALCO's A File and B File: every file checked against waves/MANIFEST.txt. Without it the engine plays no file.
-    let waves: Uint8Array | null = null
+    let waves: Uint8Array | null = null, samples: Uint8Array | null = null, waveSet: any = null
     try {
-      waves = buildWaveBlob(await loadWaveSet(async (name: string) => {
+      waveSet = await loadWaveSet(async (name: string) => {
         const f = await fetch(url(`waves/${name}`))
         if (!f.ok) throw new Error(`waves/${name}: ${f.status}`)
         return new Uint8Array(await f.arrayBuffer())
-      }))
+      })
+      waves = buildWaveBlob(waveSet)
       attachWaves(M, waves)
-    } catch (e) { waves = null; problems.push(`waves: ${(e as Error).message}`) }
+      // the same files are OXIDE's Tape File list until the user picks a card or a WAV (setSamples)
+      samples = buildSampleBlob(tapeFiles(waveSet))
+      attachSamples(M, samples)
+    } catch (e) { waves = null; samples = null; problems.push(`waves: ${(e as Error).message}`) }
     const attached: string[] = []
     const r = await fetch(url("modules/index.json")).catch(() => null)
     if (r?.ok) {
@@ -64,8 +74,11 @@ export function boot(): Promise<Booted> {
     } else problems.push("no module set in this build")
     const have = new Set(req(M, { cmd: "engines" }).engines.map((e: Json) => e.name))
     const served = cfg.served.filter((e) => have.has(e) && (!cfg.runtimeEngines.includes(e) || attached.includes(e)))
-    return { M, cfg, served, engines, hostModule, hostBytes, waves, problems }
-  })())
+    return { M, samples, waveSet, cfg, served, engines, hostModule, hostBytes, waves, problems }
+  })()
+  booted = attempt
+  attempt.catch(() => { if (booted === attempt) booted = null })
+  return attempt
 }
 
 function req(M: any, o: Json): Json {
@@ -204,7 +217,18 @@ export async function patchFile(patch: Json): Promise<Uint8Array> {
  * What the live AudioWorklet needs to run its own host: the bytes of poly.wasm and of the engine modules attached here. Bytes, not compiled modules:
  * Chrome 146 refuses a WebAssembly.Module posted to an AudioWorklet (messageerror) and the worklet then stays silent. It compiles the bytes itself.
  */
-export async function liveHost(): Promise<{ host: ArrayBuffer; engines: { module: Uint8Array; man: Json }[]; waves: Uint8Array | null }> {
+/**
+ * The Tape File list of OXIDE: the bundled waves plus the files the user picked ({ path, rate, pcm }), handed to the host of this page. Returns the blob too,
+ * the live AudioWorklet host gets the same one (liveHost, or a {type:"samples"} message while it runs).
+ */
+export async function setSamples(picked: { path: string; rate: number; pcm: Int16Array }[]): Promise<Uint8Array> {
   const b = await boot()
-  return { host: b.hostBytes, engines: b.engines.map((e) => ({ module: e.bytes, man: e.man })), waves: b.waves }
+  b.samples = buildSampleBlob(tapeFiles(b.waveSet, picked))
+  attachSamples(b.M, b.samples)
+  return b.samples
+}
+
+export async function liveHost(): Promise<{ host: ArrayBuffer; engines: { module: Uint8Array; man: Json }[]; waves: Uint8Array | null; samples: Uint8Array | null }> {
+  const b = await boot()
+  return { host: b.hostBytes, engines: b.engines.map((e) => ({ module: e.bytes, man: e.man })), waves: b.waves, samples: b.samples }
 }

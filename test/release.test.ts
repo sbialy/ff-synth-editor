@@ -66,7 +66,7 @@ describe("release mode", () => {
     expect(e.engines.some((x: any) => x.group === "experimental")).toBe(false)
     expect(JSON.stringify(e)).not.toMatch(/experimental|pluck@|0d65211/)
     expect(e.engines.map((x: any) => x.name)).toContain("HANDTYPE")
-    if (havePrivate("PLK", "PHZ", "ALCO")) expect(wanted.length).toBe(19)
+    if (havePrivate("PLK", "PHZ", "ALCO")) expect(wanted.length).toBe(20)
     const dv = await (await fetch(dev.url + "/api/engines")).json()
     expect(dv.engines.map((x: any) => x.name).sort()).toEqual([...wanted].sort()) // dev mode has no engine the release lacks
   })

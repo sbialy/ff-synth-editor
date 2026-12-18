@@ -7,8 +7,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import * as ff from "../public/ffmod.js"
-import { attachWaves, buildWaveBlob, loadWaveSet } from "../public/waves.js"
-import { firmware } from "./firmware"
+import { attachSamples, attachWaves, buildSampleBlob, buildWaveBlob, loadWaveSet, tapeFiles } from "../public/waves.js"
+import { WASM_ENGINES } from "./firmware"
 import { modulesDir } from "./modules-dir"
 import { FRAME_BLOCK, FRAME_MAGIC } from "./live"
 
@@ -18,6 +18,12 @@ export const wavesDir = join(root, "public/waves")
 let waveBlob: Promise<Uint8Array | null> | null = null
 export const waveBlobOnce = () => (waveBlob ??= existsSync(join(wavesDir, "MANIFEST.txt"))
   ? loadWaveSet(async (name: string) => new Uint8Array(readFileSync(join(wavesDir, name)))).then(buildWaveBlob)
+  : Promise.resolve(null))
+
+/** OXIDE's Tape File list before the page hands over its own: the same bundled waves (their rate, cut to the host's sample size). */
+let sampleBlob: Promise<Uint8Array | null> | null = null
+export const sampleBlobOnce = () => (sampleBlob ??= existsSync(join(wavesDir, "MANIFEST.txt"))
+  ? loadWaveSet(async (name: string) => new Uint8Array(readFileSync(join(wavesDir, name)))).then((s: any) => buildSampleBlob(tapeFiles(s)))
   : Promise.resolve(null))
 
 export const wasmHostFile = join(root, "build/wasm/runtime/poly.mjs")
@@ -30,7 +36,7 @@ type Json = Record<string, any>
 export function privateModules(): { name: string; manifest: string; wasm: string }[] {
   if (!existsSync(wasmHostFile) || !existsSync(indexFile())) return []
   const idx = JSON.parse(readFileSync(indexFile(), "utf8"))
-  return idx.modules.filter((m: any) => m.kind === "synth" && m.visibility === "private" && firmware.private.engines.includes(m.name))
+  return idx.modules.filter((m: any) => m.kind === "synth" && WASM_ENGINES.includes(m.name))
 }
 
 export class WasmHost {
@@ -45,6 +51,8 @@ export class WasmHost {
     const names: string[] = []
     const blob = await waveBlobOnce()
     if (blob) attachWaves(m, blob)
+    const samples = await sampleBlobOnce()
+    if (samples) attachSamples(m, samples)
     for (const e of mods) {
       const bytes = new Uint8Array(readFileSync(join(modulesDir(), e.wasm)))
       const man = JSON.parse(readFileSync(join(modulesDir(), e.manifest), "utf8"))
@@ -53,6 +61,11 @@ export class WasmHost {
       names.push(e.name)
     }
     return new WasmHost(m, names)
+  }
+
+  /** The Tape File list of OXIDE (public/waves.js buildSampleBlob): replaces the list, the parts load their sample again at the next service call. */
+  setSamples(blob: Uint8Array): number {
+    return attachSamples(this.m, blob)
   }
 
   /** One request line -> the answer. Same protocol as poly_host, paths are real paths (copied in and out of the memory file system). */

@@ -25,6 +25,8 @@ export type Firmware = {
   notInRelease: string[]
   /** plugin engines the firmware's engine_list.h does not list (ALCO in 1.4.0): the device adds them at run time with the numbers of their .plg,
    * the editor's wasm host with these (their engines/engines.json row) */
+  /** engines the editor adds on top of the tag (scripts/firmware-overlay.py): public, no native build, only the wasm host plays them (OXIDE) */
+  runtimeOnly?: string[]
   unlisted: { name: string; id: string; stored: number; patchEngine: number; typeId: number }[]
   /** the engines built into the firmware image (engines.mk SYNTH_ENGINES_ALL, the stock six); the rest of `engines` are card plugins */
   builtinEngines: string[]
@@ -75,6 +77,8 @@ export function assertReleasable(fw: { rc?: unknown; label: string; tag: string 
 
 export const firmwareFile = join(import.meta.dir, "../vendor/FIRMWARE.json")
 export const firmware: Firmware = JSON.parse(readFileSync(firmwareFile, "utf8"))
+/** every engine only the wasm host plays: the closed source ones and the public run time only ones (OXIDE) */
+export const WASM_ENGINES: readonly string[] = [...firmware.private.engines, ...(firmware.runtimeOnly ?? [])]
 
 /**
  * Engines the host builds and the API still serves that the page does not offer. /api/engines leaves them out of the engine list and out of
